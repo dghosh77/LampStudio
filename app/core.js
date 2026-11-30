@@ -32,16 +32,60 @@ export function manualFrame(rgb, brightness, positions, limits=null) {
   return `CONTROL,${colors.join(',')},${servos.join(',')}`;
 }
 
+export function estimateBeatGrid(samples, sampleRate) {
+  const hop = Math.max(1, Math.round(sampleRate / 100));
+  const rate = sampleRate / hop;
+  const length = Math.min(Math.floor(samples.length / hop), Math.round(rate * 180));
+  if (length < rate * 5) return null;
+  const energy = new Float32Array(length);
+  for (let i = 0; i < length; i++) {
+    let power = 0;
+    for (let j = i * hop; j < (i + 1) * hop; j += 4) power += samples[j] ** 2;
+    energy[i] = Math.log1p(2800 * power / hop);
+  }
+  const onsets = energy.slice(2).map((value, i) => Math.max(0, value - energy[i]));
+  const mean = onsets.reduce((sum, value) => sum + value, 0) / onsets.length;
+  const centered = onsets.map(value => value - mean);
+  const variance = centered.reduce((sum, value) => sum + value ** 2, 0) / centered.length;
+  if (variance < 1e-7) return null;
+  const correlation = lag => {
+    let sum = 0;
+    for (let i = lag; i < centered.length; i++) sum += centered[i] * centered[i - lag];
+    return sum / ((centered.length - lag) * variance);
+  };
+  const score = lag => correlation(lag) + 0.5 * correlation(2 * lag) + 0.2 * correlation(3 * lag);
+  let bestLag = 0;
+  let best = 0;
+  for (let lag = Math.round(60 * rate / 190); lag <= Math.round(60 * rate / 65); lag++) {
+    const weight = score(lag);
+    if (weight > best) { best = weight; bestLag = lag; }
+  }
+  if (best < 0.16) return null;
+  const left = score(bestLag - 1), right = score(bestLag + 1);
+  const curvature = left - 2 * best + right;
+  const correction = curvature < 0 ? clamp(0.5 * (left - right) / curvature, -0.5, 0.5) : 0;
+  const period = (bestLag + correction) / rate;
+  let x = 0, y = 0;
+  for (let i = 0; i < Math.min(onsets.length, rate * 25); i++) {
+    const angle = 2 * Math.PI * (i + 2) / (rate * period);
+    x += Math.cos(angle) * onsets[i];
+    y += Math.sin(angle) * onsets[i];
+  }
+  const offset = ((Math.atan2(y, x) / (2 * Math.PI) + 1) % 1) * period;
+  return {bpm: 60 / period, offset};
+}
+
 export class MusicMotion {
   constructor() { this.reset(); }
   reset() {
     this.time = null;
     this.beatTime = null;
-    this.beatPeriod = 0.5;
+    this.beatPeriod = null;
     this.phase = 0;
-    this.energy = 0;
+    this.tiltEnergy = 0;
+    this.tiltDirection = 1;
   }
-  step(time, onset, bass, range) {
+  step(time, onset, bass, range, hold, grid) {
     if (this.time === null || time < this.time || time - this.time > 0.5) {
       this.reset();
       this.time = time;
@@ -50,15 +94,22 @@ export class MusicMotion {
     this.time = time;
     if (onset) {
       const gap = this.beatTime === null ? 0 : time - this.beatTime;
-      if (gap >= 0.28 && gap <= 1.15) this.beatPeriod += (gap - this.beatPeriod) * 0.22;
+      if (gap >= 0.28 && gap <= 1.15) {
+        this.beatPeriod = this.beatPeriod === null ? gap : this.beatPeriod + (gap - this.beatPeriod) * 0.22;
+      }
       this.beatTime = time;
+      this.tiltDirection = onset % 2 ? 1 : -1;
+      this.tiltEnergy = clamp(bass / 140, 0.6, 1);
     }
-    // Eight beats per base sweep, like the Arduino. Keep phase continuous as tempo changes.
-    this.phase = (this.phase + dt * 2 * Math.PI / (8 * this.beatPeriod)) % (2 * Math.PI);
-    this.energy += (clamp(bass / 180, 0, 1) - this.energy) * (1 - Math.exp(-dt / 0.3));
+    const period = grid ? 60 / grid.bpm : this.beatPeriod;
+    // The playhead keeps the sweep locked to the track through pauses and seeking.
+    if (grid) this.phase = (time - grid.offset) * 2 * Math.PI / (8 * period);
+    else if (period) this.phase = (this.phase + dt * 2 * Math.PI / (8 * period)) % (2 * Math.PI);
     const pan = range * Math.sin(this.phase);
-    const tilt = range * (0.5 + 0.45 * this.energy) * Math.sin(2 * this.phase);
-    return [Math.round(1500 + tilt), Math.round(1500 + pan)];
+    const pulseDuration = clamp(hold / 1000, 0.1, (period ?? 0.5) * 0.8);
+    const release = this.beatTime === null ? 0 : clamp(2 * (1 - (time - this.beatTime) / pulseDuration), 0, 1);
+    const tilt = range * this.tiltDirection * this.tiltEnergy * release;
+    return {positions: [Math.round(1500 + tilt), Math.round(1500 + pan)], bpm: period ? 60 / period : null};
   }
 }
 

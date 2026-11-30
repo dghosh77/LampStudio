@@ -1,14 +1,15 @@
 import {FINGER_COLORS,FINGER_NAMES} from './fingers.js';
-import {ArmVision} from './vision.js';
+import {ArmVision} from './vision.js?v=tempo';
 import {requestBluetoothPort} from './bluetooth.js';
 import {Lamp3D} from './lamp3d.js';
 import {loadTracks, saveTrack, deleteTrack} from './library.js';
-import {clamp, clock, bandLevels, musicColor, CalmColor, BeatDetector, manualFrame, MusicMotion} from './core.js';
+import {clamp, clock, bandLevels, musicColor, CalmColor, BeatDetector, estimateBeatGrid, manualFrame, MusicMotion} from './core.js?v=tempo';
 import {LampSerial} from './serial.js';
 const $ = id => document.getElementById(id);
 const serial = new LampSerial({requestPort:()=> $('transport').value==='ble'?requestBluetoothPort():navigator.serial?.requestPort()||Promise.reject(new Error('Use Chrome or Edge for USB.')),addEventListener(){}});
 let cameraAutoCalibrate=false;
 let cameraFollowing = false, cameraTilt = 1500;
+let cameraCenterUntil = 0, cameraStartRequest = null;
 let motionArming = null, controlFrameAt = -Infinity, lastFrameError = '';
 let webSourceReady = false;
 const vision=new ArmVision({video:$('cameraVideo'),canvas:$('cameraOverlay'),status:text=>$('cameraStatus').textContent=text,onLoss:()=>haltCamera('Tracking lost. Recenter.')});
@@ -26,7 +27,7 @@ let boardRanges=null, motionLimit=200;
 let telemetry = null, telemetryTime = 0, hardwareProfile='';
 const config = () => ({brightness:100,sensitivity:50,hold:280,slew:1000,gap:240,amount:motionLimit});
 function syncConfig(){const c=config();transmit(`CONFIG,${c.brightness},${c.sensitivity},${c.hold},${c.slew},${c.gap}`);}
-const tracks = [{name: 'Studio pulse', detail: 'An original 24-second loop / 100 BPM', duration: 24, builtin: true, url: null, wave: null}];
+const tracks = [{name: 'Studio pulse', detail: 'An original 24-second loop / 100 BPM', duration: 24, builtin: true, url: null, wave: null, beatGrid: {bpm: 100, offset: 0}}];
 const value = id => Number($(id).value);
 function notify(message) { $('notice').textContent = message; $('notice').hidden = false; clearTimeout(noticeTimer); noticeTimer = setTimeout(() => $('notice').hidden = true, 6500); }
 function transmit(line, frame = false) { if (serial.connected) serial.send(line, frame).catch(error => notify(`Connection issue: ${error.message}`)); }
@@ -112,10 +113,15 @@ function demoWav() {
 }
 async function decodeTrack(track) {
   if (track.wave) return;
-  const bytes = track.file ? await track.file.arrayBuffer() : await track.blob.arrayBuffer();
+  const source = track.file || track.blob;
+  const bytes = source ? await source.arrayBuffer() : await fetch(track.url).then(response => {
+    if (!response.ok) throw new Error('Track unavailable');
+    return response.arrayBuffer();
+  });
   const buffer = await ensureAudio().decodeAudioData(bytes);
   track.duration = buffer.duration;
   const samples = buffer.getChannelData(0), peaks = new Float32Array(220), stride = Math.max(1, Math.floor(samples.length / peaks.length));
+  track.beatGrid ??= estimateBeatGrid(samples, buffer.sampleRate);
   for (let i = 0; i < peaks.length; i++) {
     let sum = 0, count = 0;
     for (let j = i * stride; j < Math.min((i + 1) * stride, samples.length); j += 8) { sum += samples[j] ** 2; count++; }
@@ -154,6 +160,8 @@ function stopAll(send = true) {
   cameraAutoCalibrate = false;
   cameraFollowing = false;
   cameraTilt = 1500;
+  cameraCenterUntil = 0;
+  cameraStartRequest = null;
   $('followArm').textContent = 'Follow tilt';
   $('followStatus').textContent = 'Motors off';
   stopped = true;
@@ -306,7 +314,7 @@ function canvasContext(id) {
 }
 function webMotionWanted() {
   return ((mode === 'music' || mode === 'camera') && !audio.paused && !stopped)
-    || (mode === 'camera' && cameraFollowing);
+    || (mode === 'camera' && (cameraFollowing || cameraCenterUntil > 0));
 }
 function fingerColorsWanted() {
   return mode === 'camera' && vision.running && $('fingerColors').checked;
@@ -343,6 +351,7 @@ async function syncWebOutput() {
       await serial.command(`MOTION,${Number(enable)},${Math.max(50, config().amount)}`, 'OK MOTION', arm.signal);
       arm.signal.throwIfAborted();
       setMotion(enable, false);
+      if (enable && cameraCenterUntil) cameraCenterUntil = Math.max(cameraCenterUntil, performance.now() + 1200);
     }
     controlFrameAt = -Infinity;
   } catch (error) {
@@ -358,6 +367,8 @@ function stopCameraMotion() {
   cameraAutoCalibrate = false;
   cameraFollowing = false;
   cameraTilt = 1500;
+  cameraCenterUntil = 0;
+  cameraStartRequest = null;
   $('followArm').textContent = 'Follow tilt';
   void syncWebOutput();
 }
@@ -374,15 +385,55 @@ function followCamera() {
   $('followStatus').textContent = 'Tracking tilt';
   void syncWebOutput();
 }
-$('startCamera').onclick=async()=>{
- haltCamera('Motors off');$('startCamera').disabled=true;
- try{await vision.start();cameraAutoCalibrate=true;void syncWebOutput();}catch(error){if(error.name!=='AbortError')notify(error.message);}
- finally{$('startCamera').disabled=false;}
+async function playCameraSong(request) {
+  if (!audio.paused) return;
+  try {
+    await ensureAudio().resume();
+    await libraryReady;
+    if (cameraStartRequest !== request || mode !== 'camera' || !audio.paused) return;
+    let index = tracks.findIndex(track => track.id === 'bundled-clarity' || track.file?.name.toLowerCase() === 'clarity.wav');
+    if (index < 0) {
+      index = tracks.length;
+      tracks.push({id: 'bundled-clarity', name: 'Clarity', detail: 'Bundled WAV', url: './audio/clarity.wav', duration: 0, builtin: true});
+    }
+    if (index === current && !busyLoading) await playAudio();
+    else await selectTrack(index, true);
+  } catch (error) {
+    if (cameraStartRequest === request) notify(`Could not start Clarity: ${error.message}`);
+  }
+}
+$('startCamera').onclick = async () => {
+  haltCamera('Waiting for your right arm');
+  const request = Symbol();
+  cameraStartRequest = request;
+  $('startCamera').disabled = true;
+  void playCameraSong(request);
+  try {
+    await vision.start();
+    if (cameraStartRequest !== request || !vision.running) return;
+    cameraAutoCalibrate = true;
+    void syncWebOutput();
+  } catch (error) {
+    if (error.name !== 'AbortError') notify(error.message);
+  } finally {
+    $('startCamera').disabled = false;
+  }
 };
 $('stopCamera').onclick=()=>{vision.stop();haltCamera('Camera off');$('cameraStatus').textContent='Camera off';};
-$('calibrateArm').onclick=()=>{
- stopCameraMotion();
- if (vision.calibrate()) void followCamera();
+$('calibrateArm').onclick = () => {
+  cameraTilt = 1500;
+  cameraCenterUntil = performance.now() + 1200;
+  controlFrameAt = -Infinity;
+  if (vision.calibrate()) {
+    cameraAutoCalibrate = false;
+    followCamera();
+  } else {
+    cameraFollowing = false;
+    cameraAutoCalibrate = vision.running;
+    $('followArm').textContent = 'Follow tilt';
+  }
+  $('followStatus').textContent = 'Centering tilt…';
+  void syncWebOutput();
 };
 $('followArm').onclick=()=>{
  if (cameraFollowing) {
@@ -406,17 +457,25 @@ function draw(now) {
         followCamera();
       }
       if (vision.running && now - vision.timestamp >= 750) $('cameraStatus').textContent = 'Waiting for camera…';
-      $('calibrateArm').disabled = !freshPose;
       $('followArm').disabled = !cameraFollowing && (!freshPose || !vision.mapper.center);
-      if (cameraFollowing && !freshPose) haltCamera(playing ? 'Arm lost. Pan continues.' : 'Arm lost. Recenter.');
-      if (cameraFollowing && freshPose) {
+      if (cameraCenterUntil && now >= cameraCenterUntil && !motionArming) {
+        cameraCenterUntil = 0;
+        $('followStatus').textContent = cameraFollowing ? 'Tracking tilt' : 'Tilt centered. Show your right arm.';
+        void syncWebOutput();
+      }
+      if (!cameraCenterUntil && cameraFollowing && !freshPose) haltCamera(playing ? 'Arm lost. Pan continues.' : 'Arm lost. Recenter.');
+      if (!cameraCenterUntil && cameraFollowing && freshPose) {
         const cameraTarget = vision.targets({
           range: config().amount,
           maxRange: config().amount,
           invertTilt: $('invertArmTilt').checked,
           tiltOnly: true
         });
-        if (cameraTarget) [cameraTilt] = cameraTarget;
+        if (cameraTarget) {
+          [cameraTilt] = cameraTarget;
+          const angle = vision.mapper.tiltAngle(vision.observation, $('invertArmTilt').checked);
+          $('followStatus').textContent = `Arm angle ${angle.toFixed(0)}° / tilt target ${((cameraTilt - 1500) / 10).toFixed(0)}°`;
+        }
       }
     }
 
@@ -431,7 +490,11 @@ function draw(now) {
 
     const active = mode === 'manual' ? !stopped : webOutputWanted();
     if (!active && mode !== 'manual' && (webSourceReady || motionArming || motors)) stopWebMotion();
-    const [songTilt, songPan] = playing ? musicMotion.step(audio.currentTime, beat, raw[0], config().amount) : [1500, 1500];
+    const settings = config();
+    const songMotion = playing
+      ? musicMotion.step(audio.currentTime, beat, raw[0], settings.amount, settings.hold, tracks[current].beatGrid)
+      : {positions: [1500, 1500], bpm: null};
+    const [songTilt, songPan] = songMotion.positions;
     let positions;
     if (mode === 'manual') {
       positions = ['servo1', 'servo2'].map(value);
@@ -454,7 +517,8 @@ function draw(now) {
     const pose = model.draw(active && boardMotion ? pwm.servos : positions, levels);
     $('previewSource').textContent = boardMotion ? 'Board position command' : 'Preview';
     const strength = playing ? Math.round(clamp(raw[0] / Math.max(22, detector.average * 1.05) * 50, 0, 100)) : 0;
-    $('beatLabel').textContent = playing ? `Beat ${strength}%` : mode === 'manual' ? 'Manual' : inCamera ? 'Camera' : 'Beat 0%';
+    $('beatLabel').textContent = songMotion.bpm ? `${Math.round(songMotion.bpm)} BPM · Beat ${strength}%`
+      : playing ? 'Finding tempo…' : mode === 'manual' ? 'Manual' : inCamera ? 'Camera' : 'Beat 0%';
     ['bassValue','midValue','trebleValue'].forEach((id,i)=>$(id).textContent=String(levels[i]).padStart(3,'0'));
     $('colorSwatch').style.backgroundColor = `rgb(${levels.join(',')})`;
     $('colorHex').textContent = '#' + levels.map(n => n.toString(16).padStart(2, '0')).join('').toUpperCase();
