@@ -1,14 +1,15 @@
 import {FINGER_COLORS,FINGER_NAMES} from './fingers.js';
-import {ArmVision} from './vision.js?v=tempo';
+import {ArmVision} from './vision.js?v=tilt135';
+import {cameraTiltDegrees, cameraTiltRange} from './arm-mapping.js?v=tilt135';
 import {requestBluetoothPort} from './bluetooth.js';
-import {Lamp3D} from './lamp3d.js';
+import {Lamp3D} from './lamp3d.js?v=tilt135';
 import {loadTracks, saveTrack, deleteTrack} from './library.js';
 import {clamp, clock, bandLevels, musicColor, CalmColor, BeatDetector, estimateBeatGrid, manualFrame, MusicMotion} from './core.js?v=tempo';
 import {LampSerial} from './serial.js';
 const $ = id => document.getElementById(id);
 const serial = new LampSerial({requestPort:()=> $('transport').value==='ble'?requestBluetoothPort():navigator.serial?.requestPort()||Promise.reject(new Error('Use Chrome or Edge for USB.')),addEventListener(){}});
 let cameraAutoCalibrate=false;
-let cameraFollowing = false, cameraTilt = 1500;
+let cameraFollowing = false, cameraTilt = cameraTiltRange().center;
 let cameraCenterUntil = 0, cameraStartRequest = null;
 let motionArming = null, controlFrameAt = -Infinity, lastFrameError = '';
 let webSourceReady = false;
@@ -24,6 +25,7 @@ const detector = new BeatDetector();
 const calmColor=new CalmColor();
 const musicMotion = new MusicMotion();
 let boardRanges=null, motionLimit=200;
+let appliedMotionRange = 0;
 let telemetry = null, telemetryTime = 0, hardwareProfile='';
 const config = () => ({brightness:100,sensitivity:50,hold:280,slew:1000,gap:240,amount:motionLimit});
 function syncConfig(){const c=config();transmit(`CONFIG,${c.brightness},${c.sensitivity},${c.hold},${c.slew},${c.gap}`);}
@@ -57,7 +59,13 @@ serial.addEventListener('line', event => {
   }
   if(event.detail.startsWith('RANGES,')){
     const r=event.detail.split(',').slice(1).map(Number);
-    if(r.length===4&&r.every(Number.isFinite)&&r[0]>=600&&r[1]<=2400&&r[2]>=600&&r[3]<=2400&&r[0]<1500&&r[1]>1500&&r[2]<1500&&r[3]>1500){boardRanges={min:[r[0],r[2]],max:[r[1],r[3]]};model.limits=boardRanges;motionLimit=Math.min(200,1500-r[0],r[1]-1500,1500-r[2],r[3]-1500);$('motionAmount').max=motionLimit;$('motionAmount').value=motionLimit;$('motionAmount').oninput();$('rangeNote').textContent='';}
+    if(r.length===4&&r.every(Number.isFinite)&&r[0]>=600&&r[1]<=2400&&r[2]>=600&&r[3]<=2400&&r[0]<1500&&r[1]>1500&&r[2]<1500&&r[3]>1500){
+      boardRanges={min:[r[0],r[2]],max:[r[1],r[3]]};model.limits=boardRanges;
+      motionLimit=Math.min(200,1500-r[0],r[1]-1500,1500-r[2],r[3]-1500);
+      $('motionAmount').max=motionLimit;$('motionAmount').value=motionLimit;$('motionAmount').oninput();$('rangeNote').textContent='';
+      if (!cameraFollowing || cameraCenterUntil) cameraTilt = cameraTiltRange(boardRanges).center;
+      void syncWebOutput();
+    }
   }
   if(event.detail.startsWith('STATE,')) {
     const v=event.detail.split(',').slice(1).map(Number);
@@ -159,7 +167,7 @@ async function playAudio() {
 function stopAll(send = true) {
   cameraAutoCalibrate = false;
   cameraFollowing = false;
-  cameraTilt = 1500;
+  cameraTilt = cameraTiltRange(boardRanges).center;
   cameraCenterUntil = 0;
   cameraStartRequest = null;
   $('followArm').textContent = 'Follow tilt';
@@ -278,6 +286,7 @@ function setMode(next) {
   $('play').disabled=false;
   for(const id of ['holdTime','beatGap']){$(id).hidden=mode==='camera';$(id).previousElementSibling.hidden=mode==='camera';}
   if(mode==='camera'){
+    cameraTilt = cameraTiltRange(boardRanges).center;
     $('followArm').textContent = 'Follow tilt';
     if (!vision.running) $('cameraStatus').textContent = 'Camera off';
   }
@@ -296,7 +305,6 @@ $('motionToggle').onclick = () => { setMotion(!motors); if (mode === 'manual' &&
 $('motionAmount').oninput = () => {
   const amount = value('motionAmount'); $('motionAmountOut').textContent = `±${amount/10}° (${amount/5}° total)`;
   for (const [i,id] of ['servo1', 'servo2'].entries()) { $(id).min = Math.max(1500 - amount,boardRanges?.min[i]??1050); $(id).max = Math.min(1500 + amount,boardRanges?.max[i]??1950); $(id).value = clamp(value(id), 1500 - amount, 1500 + amount); $(id + 'Out').textContent = `${value(id)} µs`; }
-  transmit(`MOTION,${Number(motors)},${amount}`);
 };
 for (const id of ['brightness', 'sensitivity']) $(id).oninput = () => { $(id + 'Out').textContent = `${value(id)}%`; syncConfig(); if (mode === 'manual') stopped = false; };
 for (const id of ['servo1', 'servo2', 'red', 'green', 'blue']) $(id).oninput = () => { if ($(id + 'Out')) $(id + 'Out').textContent = `${value(id)} µs`; if (mode === 'manual') stopped = false; };
@@ -322,10 +330,18 @@ function fingerColorsWanted() {
 function webOutputWanted() {
   return webMotionWanted() || fingerColorsWanted();
 }
+function requestedMotionRange() {
+  if (!webMotionWanted()) return 0;
+  const tilt = cameraTiltRange(boardRanges);
+  return mode === 'camera'
+    ? Math.max(50, config().amount, 1500 - tilt.min, tilt.max - 1500)
+    : Math.max(50, config().amount);
+}
 function stopWebMotion(send = true) {
   motionArming?.abort();
   motionArming = null;
   webSourceReady = false;
+  appliedMotionRange = 0;
   telemetry = null;
   setMotion(false, false);
   if (send) transmit('STOP');
@@ -336,7 +352,7 @@ async function syncWebOutput() {
     if (webSourceReady || motionArming || motors) stopWebMotion();
     return;
   }
-  if (motionArming || (webSourceReady && motors === webMotionWanted())) return;
+  if (motionArming || (webSourceReady && appliedMotionRange === requestedMotionRange())) return;
   const arm = new AbortController();
   motionArming = arm;
   telemetry = null;
@@ -346,10 +362,12 @@ async function syncWebOutput() {
       arm.signal.throwIfAborted();
       webSourceReady = true;
     }
-    while (motors !== webMotionWanted()) {
-      const enable = webMotionWanted();
-      await serial.command(`MOTION,${Number(enable)},${Math.max(50, config().amount)}`, 'OK MOTION', arm.signal);
+    while (appliedMotionRange !== requestedMotionRange()) {
+      const range = requestedMotionRange();
+      const enable = range > 0;
+      await serial.command(`MOTION,${Number(enable)},${enable ? range : 50}`, 'OK MOTION', arm.signal);
       arm.signal.throwIfAborted();
+      appliedMotionRange = range;
       setMotion(enable, false);
       if (enable && cameraCenterUntil) cameraCenterUntil = Math.max(cameraCenterUntil, performance.now() + 1200);
     }
@@ -366,7 +384,7 @@ async function syncWebOutput() {
 function stopCameraMotion() {
   cameraAutoCalibrate = false;
   cameraFollowing = false;
-  cameraTilt = 1500;
+  cameraTilt = cameraTiltRange(boardRanges).center;
   cameraCenterUntil = 0;
   cameraStartRequest = null;
   $('followArm').textContent = 'Follow tilt';
@@ -421,7 +439,7 @@ $('startCamera').onclick = async () => {
 };
 $('stopCamera').onclick=()=>{vision.stop();haltCamera('Camera off');$('cameraStatus').textContent='Camera off';};
 $('calibrateArm').onclick = () => {
-  cameraTilt = 1500;
+  cameraTilt = cameraTiltRange(boardRanges).center;
   cameraCenterUntil = performance.now() + 1200;
   controlFrameAt = -Infinity;
   if (vision.calibrate()) {
@@ -449,6 +467,7 @@ function draw(now) {
   if (now - lastFrame >= 40) {
     lastFrame = now;
     const inCamera = mode === 'camera';
+    const tiltRange = inCamera ? cameraTiltRange(boardRanges) : null;
     const playing = !audio.paused && !stopped;
     if (inCamera) {
       const freshPose = vision.fresh(now);
@@ -466,15 +485,14 @@ function draw(now) {
       if (!cameraCenterUntil && cameraFollowing && !freshPose) haltCamera(playing ? 'Arm lost. Pan continues.' : 'Arm lost. Recenter.');
       if (!cameraCenterUntil && cameraFollowing && freshPose) {
         const cameraTarget = vision.targets({
-          range: config().amount,
-          maxRange: config().amount,
+          tiltRange,
           invertTilt: $('invertArmTilt').checked,
           tiltOnly: true
         });
         if (cameraTarget) {
           [cameraTilt] = cameraTarget;
           const angle = vision.mapper.tiltAngle(vision.observation, $('invertArmTilt').checked);
-          $('followStatus').textContent = `Arm angle ${angle.toFixed(0)}° / tilt target ${((cameraTilt - 1500) / 10).toFixed(0)}°`;
+          $('followStatus').textContent = `Arm angle ${angle.toFixed(0)}° / tilt target ${cameraTiltDegrees(cameraTilt).toFixed(0)}°`;
         }
       }
     }
@@ -500,21 +518,26 @@ function draw(now) {
       positions = ['servo1', 'servo2'].map(value);
       levels = active ? ['red', 'green', 'blue'].map(value) : [0, 0, 0];
     } else {
-      positions = [inCamera ? cameraTilt : songTilt, songPan];
+      positions = [inCamera ? clamp(cameraTilt, tiltRange.min, tiltRange.max) : songTilt, songPan];
       // A confirmed fist turns the light off. A missing hand keeps the song color.
       levels = !active ? [0, 0, 0] : fingerCount === null ? songColor : FINGER_COLORS[fingerCount];
     }
 
-    const deviceReady = mode === 'manual' || (webSourceReady && !motionArming && motors === webMotionWanted());
+    const limits = inCamera ? {
+      min: [tiltRange.min, boardRanges?.min[1] ?? 1050],
+      max: [tiltRange.max, boardRanges?.max[1] ?? 1950]
+    } : boardRanges ?? undefined;
+    const deviceReady = mode === 'manual' || (webSourceReady && !motionArming && appliedMotionRange === requestedMotionRange());
     if (serial.connected && active && deviceReady && now - controlFrameAt >= 65) {
       controlFrameAt = now;
       // CONTROL is atomic: RGB first, then tilt (GPIO 4) and pan (GPIO 5).
-      transmit(manualFrame(levels, 1, positions, boardRanges), true);
+      transmit(manualFrame(levels, 1, positions, limits), true);
     }
     const fresh = serial.connected && telemetry && now - telemetryTime < 500;
     const pwm = fresh && telemetry.active ? telemetry : null;
     const boardMotion = pwm && pwm.enabled && pwm.servos.every(pulse => pulse > 0);
-    const pose = model.draw(active && boardMotion ? pwm.servos : positions, levels);
+    const displayedPositions = active && boardMotion ? pwm.servos : positions;
+    const pose = model.draw(displayedPositions, levels, {limits, tiltRange});
     $('previewSource').textContent = boardMotion ? 'Board position command' : 'Preview';
     const strength = playing ? Math.round(clamp(raw[0] / Math.max(22, detector.average * 1.05) * 50, 0, 100)) : 0;
     $('beatLabel').textContent = songMotion.bpm ? `${Math.round(songMotion.bpm)} BPM · Beat ${strength}%`
@@ -531,7 +554,8 @@ function draw(now) {
         : 'Waiting for board output';
       if (reply.textContent !== status) reply.textContent = status;
     }
-    $('tiltAngle').textContent=`Tilt ${pose.tilt.toFixed(1)}°`;
+    const displayedTilt = inCamera ? cameraTiltDegrees(displayedPositions[0]) : pose.tilt;
+    $('tiltAngle').textContent=`Tilt ${displayedTilt.toFixed(1)}°`;
     $('panAngle').textContent=`Pan ${pose.pan.toFixed(1)}°`;
     $('elapsed').textContent = clock(audio.currentTime); if (Number.isFinite(audio.duration)) $('seek').value = String(audio.currentTime / audio.duration * 1000);
     const {ctx, w, h} = canvasContext('waveform'), progress = Number.isFinite(audio.duration) ? audio.currentTime / audio.duration : 0;

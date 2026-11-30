@@ -6,15 +6,16 @@ const turnBase=(p, angle)=>[
  p[1],
  -p[0]*Math.sin(angle)+p[2]*Math.cos(angle)
 ];
-export function lampPose(tiltUs=1500,panUs=1500,limits={min:[1050,1050],max:[1950,1950]}){
+export function lampPose(tiltUs=1500,panUs=1500,limits={min:[1050,1050],max:[1950,1950]},tiltRange=null){
  tiltUs=Math.max(limits.min[0],Math.min(limits.max[0],tiltUs));panUs=Math.max(limits.min[1],Math.min(limits.max[1],panUs));
- const pan=(panUs-1500)*.1*Math.PI/180,tilt=(tiltUs-1500)*.1*Math.PI/180;
+ const tiltDegrees=(tiltUs-(tiltRange?.center??1500))*(tiltRange?.degreesPerUs??.1);
+ const pan=(panUs-1500)*.1*Math.PI/180,tilt=tiltDegrees*Math.PI/180;
  const rotate=p=>turnBase(p,pan);
  const base=[0,34,0], elbow=rotate([0,145,20]);
  // From the front, the upper bracket leans left/right around its hinge.
  const head=add(elbow,rotate([102*Math.sin(tilt),102*Math.cos(tilt),18]));
  const normal=rotate([-.94*Math.sin(tilt),-.94*Math.cos(tilt),.34]);
- return {base,elbow,head,normal,rotate,pan:(panUs-1500)*.1,tilt:(tiltUs-1500)*.1};
+ return {base,elbow,head,normal,rotate,pan:(panUs-1500)*.1,tilt:tiltDegrees};
 }
 export class Lamp3D{
  constructor(canvas){this.canvas=canvas;this.reset();this.last=[1500,1500];let drag=null;
@@ -24,8 +25,8 @@ export class Lamp3D{
   canvas.addEventListener('keydown',e=>{if(e.key.startsWith('Arrow')){e.preventDefault();this.yaw+=e.key==='ArrowLeft'?-.1:e.key==='ArrowRight'?.1:0;this.pitch=Math.max(-.1,Math.min(.8,this.pitch+(e.key==='ArrowUp'?-.1:e.key==='ArrowDown'?.1:0)));}});
  }
  reset(){this.yaw=0;this.pitch=.14;}
- draw(servos,rgb){
-  servos.forEach((v,i)=>{if(Number.isFinite(v)&&v>0)this.last[i]=v;});const pose=lampPose(...this.last,this.limits),cv=this.canvas;
+ draw(servos,rgb,{limits=this.limits,tiltRange=null}={}){
+  servos.forEach((v,i)=>{if(Number.isFinite(v)&&v>0)this.last[i]=v;});const pose=lampPose(...this.last,limits,tiltRange),cv=this.canvas;
   const r=cv.getBoundingClientRect(),dpr=Math.min(devicePixelRatio||1,2);
   const width=Math.round(r.width*dpr),height=Math.round(r.height*dpr);
   if(!width||!height)return pose;

@@ -1,5 +1,5 @@
 import {countFingers,FingerHold,FINGER_COLORS,FINGER_NAMES} from './fingers.js';
-import {armObservation,ArmMapper,RIGHT_ARM} from './arm-mapping.js?v=tempo';
+import {armObservation,ArmMapper,RIGHT_ARM} from './arm-mapping.js?v=tilt135';
 export class ArmVision{
  constructor({video,canvas,status,onLoss}){
   Object.assign(this,{video,canvas,status,onLoss});this.fingerHold=new FingerHold();this.fingersEnabled=false;this.mapper=new ArmMapper();this.observation=null;this.timestamp=0;this.running=false;this.generation=0;this.busy=false;
@@ -24,12 +24,14 @@ export class ArmVision{
     this.busy=false;
     if(data.type==='error'){this.status(data.message);this.onLoss();this.stop();return;}
     if(data.type!=='pose')return;
-    this.observation=armObservation(data.poses,this.video.videoWidth/this.video.videoHeight);
-    this.timestamp=data.timestamp;
+    const observation=armObservation(data.poses,this.video.videoWidth/this.video.videoHeight);
+    // Keep the last usable angle through brief occlusions, but disarm on sustained loss.
+    if(observation){this.observation=observation;this.timestamp=data.timestamp;}
+    else if(data.poses.length>1){this.observation=null;this.timestamp=0;}
     this.fingerHold.update(countFingers(data.hands||[]),data.timestamp);
     this.draw(data.poses);
     if(this.fingersEnabled)this.drawHand(data.handPoints||[],this.fingerHold.get(data.timestamp));
-    this.status(this.observation?`Tracking ${Math.round(this.observation.confidence*100)}% confidence`:data.poses.length>1?'One person at a time.':'Keep your right arm in view.');
+    this.status(observation?`Tracking ${Math.round(observation.confidence*100)}% confidence`:data.poses.length>1?'One person at a time.':'Keep your right arm in view.');
    };
    this.worker.onerror=()=>{this.status('Tracking stopped: worker error.');this.onLoss();this.stop();};
    stream.getVideoTracks()[0].addEventListener('ended',()=>{this.onLoss();this.stop();this.status('Camera disconnected.');});
