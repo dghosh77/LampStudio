@@ -65,7 +65,7 @@ $('connect').onclick = async () => {
   if (connecting) return;
   if (serial.connected) { stopAll(); await serial.disconnect(); hardwareProfile=''; return; }
   boardRanges=null;model.limits=undefined;$('motionAmount').max=450;$('motionAmount').value=Math.min(450,value('motionAmount'));$('motionAmount').oninput();$('rangeNote').textContent='90° maximum';hardwareProfile='';connecting = true; $('transport').disabled=true; $('connect').disabled = true; $('connect').textContent = 'Connecting…';
-  try { stopAll(); await serial.connect(); notify('Connected. Motor motion stays off until you enable it.'); }
+  try { stopAll(); await serial.connect(); transmit('SOURCE,WEB'); notify('Connected. Motor motion stays off until you enable it.'); }
   catch (error) { notify(error.name==='NotFoundError'?'Choose the Lamp Studio ESP32 in the Bluetooth device list.':error.message); }
   finally { connecting = false; $('connect').disabled = false; connectionUI(); }
 };
@@ -133,6 +133,7 @@ async function playAudio() {
     if (!audio.src) await selectTrack(current);
     await ensureAudio().resume();
     stopped = false; await audio.play();
+    if(serial.connected) transmit('SOURCE,WEB');
     transmit(`MOTION,${Number(motors)},${value('motionAmount')}`); updatePlayback();
   } catch (error) { stopped = true; notify(`Could not play this track: ${error.message}`); }
 }
@@ -227,6 +228,7 @@ function setMode(next) {
   const keepSong=(mode==='music'||mode==='camera')&&(next==='music'||next==='camera');
   if(keepSong){stopCameraMotion();}else{stopAll();}
   if(mode==='camera'&&next!=='camera')vision.stop(); mode = next;
+  if(serial.connected)transmit('SOURCE,WEB');
   $('cameraMode').setAttribute('aria-pressed',String(mode==='camera'));
   $('cameraPanel').hidden=mode!=='camera';document.querySelector('.player').hidden=false;document.querySelector('.workspace-grid').classList.toggle('camera-layout',mode==='camera');
   $('motionToggle').disabled=!serial.connected||mode==='camera';
@@ -234,6 +236,8 @@ function setMode(next) {
   $('previewMotion').closest('label').hidden=mode==='camera';
   for(const id of ['holdTime','beatGap']){$(id).hidden=mode==='camera';$(id).previousElementSibling.hidden=mode==='camera';}
   if(mode==='camera'){$('motionHelp').textContent='Use Enable motors.';if(!vision.running)$('cameraStatus').textContent='Camera off';}
+  else if(mode==='manual')$('motionHelp').textContent=serial.connected?'Enable motion; sliders set tilt and pan.':'Connect to enable motion.';
+  else $('motionHelp').textContent=serial.connected?'Enable motion, then play to sync.':'Connect to enable motion.';
   $('musicMode').setAttribute('aria-pressed', String(mode === 'music')); $('manualMode').setAttribute('aria-pressed', String(mode === 'manual'));
   $('musicControls').hidden = mode !== 'music'; $('manualLights').hidden = mode === 'music'; $('positions').hidden = mode !== 'manual';
   if (mode === 'manual') { stopped = false; notify('Manual mode: sliders control light levels. Enable servo motion separately to move motors.'); }
