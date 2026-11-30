@@ -44,19 +44,7 @@ export class OutputEngine {
       this.average=this.average*.96+raw[0]*.04;this.previous=raw[0];
     } else this.strength=0;
     for(let i=0;i<2;i++) {
-      let target=manual?clamp(requested[i],1500-config.amount,1500+config.amount):1500;
-      if(!manual&&i===1){
-        // Pan sweeps throughout playback, matching the firmware's slow sine motion.
-        target=1500+Math.sin(now*2*Math.PI/(8*this.period))*Math.min(config.amount,200);
-      }else if(!manual){
-        const age=now-this.pulse[i],duration=Math.max(config.hold,this.period*.75);
-        if(age<duration)target+=this.direction*config.amount*this.energy[i]*(1-age/duration);
-        else{
-          // Gentle sound-level sway keeps the preview responsive if onset detection misses a beat.
-          const energy=clamp((raw[0]+raw[1]*.35)/180,0,1);
-          target+=Math.sin(now*2*Math.PI/1.2)*config.amount*(.12+.25*energy);
-        }
-      }
+      const target=manual?clamp(requested[i],1500-config.amount,1500+config.amount):now-this.pulse[i]<Math.max(config.hold+100,this.period*1.3)?1500+(i===0?1:this.direction)*config.amount*this.energy[i]:1500;
       if(motion){
         const delta=target-this.position[i],seconds=dt/1000;
         if(manual){this.velocity[i]=0;this.position[i]+=clamp(delta,-config.slew*seconds,config.slew*seconds);}

@@ -20,7 +20,7 @@ let wave = new Float32Array(220), levels = [0, 0, 0];
 const detector = new BeatDetector();
 const calmColor=new CalmColor();
 const engine = new OutputEngine();
-let boardRanges=null,motionLimit=200;
+let boardRanges=null, motionLimit=200;
 let telemetry = null, telemetryTime = 0, hardwareProfile='';
 const config = () => ({brightness:100,sensitivity:50,hold:280,slew:1000,gap:240,amount:motionLimit});
 function syncConfig(){const c=config();transmit(`CONFIG,${c.brightness},${c.sensitivity},${c.hold},${c.slew},${c.gap}`);}
@@ -66,7 +66,7 @@ $('connect').onclick = async () => {
   if (serial.connected) { stopAll(); await serial.disconnect(); hardwareProfile=''; return; }
   boardRanges=null;motionLimit=200;model.limits=undefined;$('motionAmount').max=200;$('motionAmount').value=200;$('motionAmount').oninput();$('rangeNote').textContent='';hardwareProfile='';connecting = true; $('transport').disabled=true; $('connect').disabled = true; $('connect').textContent = 'Connecting…';
   try { stopAll(); await serial.connect(); transmit('SOURCE,WEB'); setMotion(mode!=='camera'); notify('Connected. Music motion is on.'); }
-  catch (error) { notify(error.name==='NotFoundError'?'Choose the Lamp Studio ESP32 in the Bluetooth device list.':error.message); }
+  catch (error) { notify(error.name==='NotFoundError'?'Choose Lamp Studio ESP32 in the Bluetooth device list.':error.message); }
   finally { connecting = false; $('connect').disabled = false; connectionUI(); }
 };
 function ensureAudio() {
@@ -236,8 +236,6 @@ function setMode(next) {
   $('previewMotion').closest('label').hidden=mode==='camera';
   for(const id of ['holdTime','beatGap']){$(id).hidden=mode==='camera';$(id).previousElementSibling.hidden=mode==='camera';}
   if(mode==='camera'){$('motionHelp').textContent='Use Enable motors.';if(!vision.running)$('cameraStatus').textContent='Camera off';}
-  else if(mode==='manual')$('motionHelp').textContent=serial.connected?'Enable motion; sliders set tilt and pan.':'Connect to enable motion.';
-  else $('motionHelp').textContent=serial.connected?'Enable motion, then play to sync.':'Connect to enable motion.';
   $('musicMode').setAttribute('aria-pressed', String(mode === 'music')); $('manualMode').setAttribute('aria-pressed', String(mode === 'manual'));
   $('musicControls').hidden = true; $('manualLights').hidden = mode !== 'manual'; $('positions').hidden = true;
   if (mode === 'manual') { stopped = false; notify('Manual mode sets color. Choose Music sync for beat-driven motion.'); }
@@ -278,7 +276,7 @@ $('startCamera').onclick=async()=>{
 };
 $('stopCamera').onclick=()=>{haltCamera('Camera off');vision.stop();$('cameraStatus').textContent='Camera off';};
 $('calibrateArm').onclick=()=>{
- stopCameraMotion();if(vision.calibrate()){cameraFollowing=true;stopped=false;setMotion(serial.connected);$('followStatus').textContent=serial.connected?'Tracking · motors on':'Tracking preview';}
+ stopCameraMotion();if(vision.calibrate())$('followStatus').textContent='Centered';
 };
 $('followArm').onclick=()=>{
  if(cameraFollowing){stopCameraMotion();return;}
@@ -289,17 +287,18 @@ $('followArm').onclick=()=>{
 };
 for(const id of ['invertArmPan','invertArmTilt'])$(id).onchange=()=>haltCamera('Recenter to continue.');
 function draw(now) {
+  try {
   if (now - lastFrame >= 40) {
     lastFrame = now;
     if(mode==='camera'){
-      if(cameraAutoCalibrate&&vision.fresh(now)){vision.calibrate();cameraAutoCalibrate=false;cameraFollowing=true;stopped=false;setMotion(serial.connected);$('followStatus').textContent=serial.connected?'Tracking · motors on':'Tracking preview';}
+      if(cameraAutoCalibrate&&vision.fresh(now)){vision.calibrate();cameraAutoCalibrate=false;$('followStatus').textContent='Preview ready';}
       const freshPose=vision.fresh(now);
       if(vision.running&&now-vision.timestamp>=750)$('cameraStatus').textContent='Waiting for camera…';
       $('calibrateArm').disabled=!freshPose;
       $('followArm').disabled=!freshPose||!vision.mapper.center||(serial.connected&&!['PCB_3_2','BREADBOARD'].includes(hardwareProfile));
       
       if(cameraFollowing&&!freshPose)haltCamera('Arm lost. Recenter.');
-      if(freshPose&&vision.mapper.center){cameraTargets=vision.targets({range:config().amount,maxRange:config().amount,invertPan:$('invertArmPan').checked,invertTilt:$('invertArmTilt').checked})||cameraTargets;}
+      if(freshPose&&vision.mapper.center){cameraTargets=vision.targets({range:value('motionAmount'),maxRange:Number($('motionAmount').max),invertPan:$('invertArmPan').checked,invertTilt:$('invertArmTilt').checked})||cameraTargets;}
     }
     if (analyser && !audio.paused) { analyser.getFloatFrequencyData(frequencies); }
     const playing = !audio.paused && !stopped;
@@ -308,7 +307,6 @@ function draw(now) {
     const fingerCount=fingerOverride?vision.fingerHold.get(now):null;
     const fingerRGB=FINGER_COLORS[fingerCount??0];
     $('fingerStatus').textContent=fingerOverride?(fingerCount===null?'Show one hand':`${fingerCount} · ${FINGER_NAMES[fingerCount]}`):'';
-    $('fingerStatus').style.setProperty('--finger-color',`rgb(${fingerRGB.join(',')})`);
     const vivid=playing?calmColor.step(musicColor(frequencies,context.sampleRate,analyser.fftSize,raw),now):[0,0,0];
     let beat = playing ? detector.update(raw[0], now, value('sensitivity')) : 0;
     if (beat) beatFlash = now;
@@ -322,14 +320,13 @@ function draw(now) {
       if (!stopped) transmit(manualFrame(['red', 'green', 'blue'].map(value), 1, ['servo1', 'servo2'].map(value),boardRanges), true);
     }
     const input=fingerOverride?fingerRGB:mode==='camera'&&playing?vivid:mode!=='music'?['red','green','blue'].map(value):raw;
-    const previewMotion=(mode==='music'&&playing)||(mode==='camera'&&cameraFollowing)||(mode==='manual'&&motors&&!stopped);
-    const simulated=engine.step(input,now,config(),mode!=='music',mode==='camera'?cameraTargets:['servo1','servo2'].map(value),previewMotion,mode==='music'?vivid:input);
+    const localMotion=mode==='music'?playing:mode==='camera'?cameraFollowing:motors&&!stopped;
+    const simulated=engine.step(input,now,config(),mode!=='music',mode==='camera'?cameraTargets:['servo1','servo2'].map(value),localMotion,mode==='music'?vivid:input);
     const fresh=serial.connected&&telemetry&&now-telemetryTime<500;
-    const output=serial.connected&&fresh?telemetry:stopped&&!fingerOverride?{rgb:[0,0,0],servos:[0,0],strength:0}:simulated;
+    const output=serial.connected?(fresh?telemetry:simulated):stopped&&!fingerOverride?{rgb:[0,0,0],servos:[0,0],strength:0}:simulated;
     levels=output.rgb;
     ['bassValue','midValue','trebleValue'].forEach((id,i)=>$(id).textContent=String(levels[i]).padStart(3,'0'));
     $('previewSource').textContent=serial.connected?(fresh?'Connected':'Waiting…'):'Preview';
-    if(mode==='music'&&playing)$('previewSource').textContent='SYNC PREVIEW';
     $('beatLabel').textContent=mode==='camera'?(playing?'Music + arm':'Arm'):mode==='manual'?'Manual':`Beat ${output.strength}%`;
     const color=`rgb(${levels.join(',')})`, intensity=Math.max(...levels)/255;
     $('colorSwatch').style.backgroundColor=color;
@@ -337,7 +334,8 @@ function draw(now) {
     $('colorRGB').textContent=`RGB ${levels.join(' / ')}`;
     $('colorSource').textContent=serial.connected?(fresh?'ESP32 OUTPUT COLOR':'OUTPUT UNAVAILABLE'):'CALCULATED COLOR';
     const previewOnly=mode==='camera'&&!cameraFollowing&&vision.fresh(now)&&vision.mapper.center;
-    const pose=model.draw(previewOnly?cameraTargets:mode==='music'&&playing?simulated.servos:output.servos,levels);
+    const previewServos=previewOnly?cameraTargets:serial.connected&&!fresh?simulated.servos:output.servos;
+    const pose=model.draw(previewServos,levels);
     if(previewOnly)$('previewSource').textContent='Preview · motors off';
     if(mode==='camera'&&vision.fresh(now)&&vision.mapper.center)$('followStatus').textContent=`${cameraFollowing&&serial.connected?'Motors on':'Preview'} / tilt ${((cameraTargets[0]-1500)/10).toFixed(0)}° / pan ${((cameraTargets[1]-1500)/10).toFixed(0)}°`;
     $('tiltAngle').textContent=`Tilt ${pose.tilt.toFixed(1)}°`;
@@ -346,7 +344,9 @@ function draw(now) {
     const {ctx, w, h} = canvasContext('waveform'), progress = Number.isFinite(audio.duration) ? audio.currentTime / audio.duration : 0;
     const barWidth = w / wave.length;
     for (let i = 0; i < wave.length; i++) {
-      const height = Math.max(2, wave[i] * h * .83); ctx.fillStyle = i / wave.length < progress ? '#eee' : '#666';
+      const live = playing ? clamp(raw[Math.min(2,Math.floor(i/wave.length*3))]/255,0,1) : 0;
+      const amount = Math.max(wave[i]||0,live);
+      const height = Math.max(2, amount * h * .83); ctx.fillStyle = i / wave.length < progress ? '#eee' : live ? '#aaa' : '#666';
       ctx.fillRect(i * barWidth, (h - height) / 2, Math.max(1, barWidth - 2), height);
     }
     const spec = canvasContext('spectrum');
@@ -357,6 +357,7 @@ function draw(now) {
       const height = Math.max(2, amount * spec.h); spec.ctx.fillRect(i * spec.w / 40, spec.h - height, Math.max(1, spec.w / 40 - 3), height);
     }
   }
+  } catch (error) { console.error('Lamp Studio preview frame failed:', error); }
   requestAnimationFrame(draw);
 }
 renderQueue(); connectionUI(); selectTrack(0); libraryReady=restoreLibrary(); requestAnimationFrame(draw);
