@@ -5,7 +5,7 @@ export function lampPose(tiltUs=1500,panUs=1500,limits={min:[1050,1050],max:[195
  tiltUs=Math.max(limits.min[0],Math.min(limits.max[0],tiltUs));panUs=Math.max(limits.min[1],Math.min(limits.max[1],panUs));
  const pan=(panUs-1500)*.1*Math.PI/180,tilt=(tiltUs-1500)*.1*Math.PI/180;
  const rotate=p=>[p[0]*Math.cos(pan)+p[2]*Math.sin(pan),p[1],-p[0]*Math.sin(pan)+p[2]*Math.cos(pan)];
- const base=[0,20,0],elbow=rotate([-80,190,0]);
+ const base=[0,36,0],elbow=add(base,rotate([-80,154,0]));
  const head=add(elbow,rotate([150*Math.cos(.28+tilt),150*Math.sin(.28+tilt),0]));
  return {base,elbow,head,normal:rotate([Math.sin(tilt+.2),-Math.cos(tilt+.2),0]),pan:(panUs-1500)*.1,tilt:(tiltUs-1500)*.1};
 }
@@ -31,14 +31,22 @@ export class Lamp3D{
    for(let i=0;i<n;i++){const light=.55+.4*Math.max(0,Math.cos(i/n*Math.PI*2-.8));poly([ring(a,ra,i),ring(a,ra,i+1),ring(b,rb,i+1),ring(b,rb,i)],baseColor.map(c=>Math.round(c*light)));}
    poly(Array.from({length:n},(_,i)=>ring(b,rb,i)),baseColor);poly(Array.from({length:n},(_,i)=>ring(a,ra,i)),baseColor.map(c=>c*.5));
   };
-  // Ground grid, solid base, hinges and paired arm rails in model-space units.
+  // Ground grid, fixed base, vertical pan bearing, tilt hinge and paired rails.
   ctx.strokeStyle='#303030';ctx.lineWidth=1;
   for(let i=-240;i<=240;i+=40){for(const ends of [[[-240,0,i],[240,0,i]],[[i,0,-240],[i,0,240]]]){const [a,b]=ends.map(project);ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();}}
   const pool=project([pose.head[0]+pose.normal[0]*pose.head[1],1,pose.head[2]]),intensity=Math.max(...rgb)/255;
   ctx.save();ctx.translate(pool[0],pool[1]);ctx.scale(1,.35);const glow=ctx.createRadialGradient(0,0,0,0,0,100*scale);glow.addColorStop(0,`rgba(${rgb.join(',')},${intensity*.65})`);glow.addColorStop(1,'transparent');ctx.fillStyle=glow;ctx.beginPath();ctx.arc(0,0,100*scale,0,Math.PI*2);ctx.fill();ctx.restore();
-  cylinder([0,3,0],[0,17,0],66,62,[110,113,117]);cylinder([0,17,0],pose.base,20,18);
-  for(const z of [-9,9]){cylinder(add(pose.base,[0,0,z]),add(pose.elbow,[0,0,z]),5,5);cylinder(add(pose.elbow,[0,0,z]),add(pose.head,[0,0,z]),4,4);}
-  for(const p of [pose.base,pose.elbow,pose.head])cylinder(add(p,[0,0,-17]),add(p,[0,0,17]),13,13,[150,153,156]);
+  cylinder([0,3,0],[0,17,0],66,62,[110,113,117]);
+  // The lower plate stays fixed while this stacked bearing turns the lamp left/right.
+  cylinder([0,17,0],[0,22,0],25,25,[70,73,76]);
+  cylinder([0,22,0],[0,29,0],31,31,[150,153,156]);
+  cylinder([0,29,0],[0,36,0],19,19,[92,95,99]);
+  const across=(point,z)=>add(point,rotate([0,0,z]));
+  for(const z of [-9,9]){cylinder(across(pose.base,z),across(pose.elbow,z),5,5);cylinder(across(pose.elbow,z),across(pose.head,z),4,4);}
+  // Transverse hinge makes the head tilt around the elbow rather than translate.
+  cylinder(across(pose.elbow,-18),across(pose.elbow,18),17,17,[175,178,181]);
+  cylinder(across(pose.base,-13),across(pose.base,13),11,11,[115,118,121]);
+  cylinder(across(pose.head,-14),across(pose.head,14),10,10,[115,118,121]);
   const rim=add(pose.head,mul(pose.normal,34));cylinder(pose.head,rim,20,43,[130,133,136]);cylinder(rim,add(rim,mul(pose.normal,2)),40,40,rgb);
   faces.sort((a,b)=>a.z-b.z).forEach(f=>{ctx.beginPath();f.points.forEach((p,i)=>{const q=project(p);i?ctx.lineTo(q[0],q[1]):ctx.moveTo(q[0],q[1]);});ctx.closePath();ctx.fillStyle=`rgb(${f.color.join(',')})`;ctx.fill();ctx.strokeStyle='#0002';ctx.lineWidth=.5;ctx.stroke();});
   return pose;
