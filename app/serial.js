@@ -50,6 +50,36 @@ export class LampSerial extends EventTarget {
     } catch (error) { if (!this.closing) this.emit('error', error.message); }
     finally { if (!this.closing) queueMicrotask(() => this.disconnect('Serial stream ended')); }
   }
+  command(line, expectedReply, signal) {
+    return new Promise((resolve, reject) => {
+      if (signal.aborted) {
+        reject(signal.reason);
+        return;
+      }
+      const settle = error => {
+        clearTimeout(timer);
+        this.removeEventListener('line', onLine);
+        this.removeEventListener('status', onStatus);
+        signal.removeEventListener('abort', onAbort);
+        if (error) reject(error);
+        else resolve();
+      };
+      const onLine = event => {
+        if (event.detail === expectedReply) settle();
+      };
+      const onStatus = () => {
+        if (!this.connected) settle(new Error('Lamp disconnected'));
+      };
+      const onAbort = () => settle(signal.reason);
+      const timer = setTimeout(() => settle(new Error(`ESP32 did not confirm ${line}`)), 2000);
+      this.addEventListener('line', onLine);
+      this.addEventListener('status', onStatus);
+      signal.addEventListener('abort', onAbort, {once: true});
+      this.send(line).then(sent => {
+        if (!sent) settle(new Error(`Could not send ${line}`));
+      }, settle);
+    });
+  }
   send(line, frame = false) {
     if (!this.writer || this.closing) return Promise.resolve(false);
     return new Promise((resolve, reject) => {
