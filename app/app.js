@@ -1,3 +1,4 @@
+import {FINGER_COLORS,FINGER_NAMES} from './fingers.js';
 import {ArmVision} from './vision.js';
 import {requestBluetoothPort} from './bluetooth.js';
 import {Lamp3D} from './lamp3d.js';
@@ -19,6 +20,7 @@ let wave = new Float32Array(220), levels = [0, 0, 0];
 const detector = new BeatDetector();
 const calmColor=new CalmColor();
 const engine = new OutputEngine();
+let boardRanges=null;
 let telemetry = null, telemetryTime = 0, hardwareProfile='';
 const config = () => ({brightness:value("brightness"),sensitivity:value("sensitivity"),hold:value("holdTime"),slew:value("slewRate"),gap:value("beatGap"),amount:value("motionAmount")});
 function syncConfig(){const c=config();transmit(`CONFIG,${c.brightness},${c.sensitivity},${c.hold},${c.slew},${c.gap}`);}
@@ -48,6 +50,10 @@ serial.addEventListener('status', event => { connectionUI(); if (!serial.connect
 serial.addEventListener('error', event => notify(event.detail));
 serial.addEventListener('line', event => {
   if(event.detail.startsWith('PROFILE,')){hardwareProfile=event.detail.split(',')[1];$('footerStatus').textContent=`ESP32-S3 / ${hardwareProfile}`;}
+  if(event.detail.startsWith('RANGES,')){
+    const r=event.detail.split(',').slice(1).map(Number);
+    if(r.length===4&&r.every(Number.isFinite)&&r[0]>=600&&r[1]<=2400&&r[2]>=600&&r[3]<=2400&&r[0]<1500&&r[1]>1500&&r[2]<1500&&r[3]>1500){boardRanges={min:[r[0],r[2]],max:[r[1],r[3]]};model.limits=boardRanges;$('motionAmount').max=Math.max(1500-r[0],r[1]-1500,1500-r[2],r[3]-1500);$('motionAmount').value=Math.min(600,Number($('motionAmount').max));$('motionAmount').oninput();$('rangeNote').textContent=`Pan ${((r[3]-r[2])/10).toFixed(0)}° / Tilt ${((r[1]-r[0])/10).toFixed(0)}° max`;}
+  }
   if(event.detail.startsWith('STATE,')) {
     const v=event.detail.split(',').slice(1).map(Number);
     if(v.length===8&&v.every(Number.isFinite)) { telemetry={rgb:v.slice(0,3),servos:v.slice(3,5),strength:v[5],enabled:!!v[6],active:!!v[7]};telemetryTime=performance.now(); }
@@ -58,7 +64,7 @@ serial.addEventListener('line', event => {
 $('connect').onclick = async () => {
   if (connecting) return;
   if (serial.connected) { stopAll(); await serial.disconnect(); hardwareProfile=''; return; }
-  hardwareProfile='';connecting = true; $('transport').disabled=true; $('connect').disabled = true; $('connect').textContent = 'Connecting…';
+  boardRanges=null;model.limits=undefined;$('motionAmount').max=450;$('motionAmount').value=Math.min(450,value('motionAmount'));$('motionAmount').oninput();$('rangeNote').textContent='90° maximum';hardwareProfile='';connecting = true; $('transport').disabled=true; $('connect').disabled = true; $('connect').textContent = 'Connecting…';
   try { stopAll(); await serial.connect(); notify('Connected. Motor motion stays off until you enable it.'); }
   catch (error) { if (error.name !== 'NotFoundError') notify(error.message); }
   finally { connecting = false; $('connect').disabled = false; connectionUI(); }
@@ -232,12 +238,13 @@ function setMode(next) {
   $('musicControls').hidden = mode !== 'music'; $('manualLights').hidden = mode === 'music'; $('positions').hidden = mode !== 'manual';
   if (mode === 'manual') { stopped = false; notify('Manual mode: sliders control light levels. Enable servo motion separately to move motors.'); }
 }
+$('fingerColors').onchange=()=>{vision.fingersEnabled=$('fingerColors').checked;vision.fingerHold.reset();};
 $('cameraMode').onclick=()=>setMode('camera');
 $('musicMode').onclick = () => setMode('music'); $('manualMode').onclick = () => setMode('manual');
 $('motionToggle').onclick = () => { setMotion(!motors); if (mode === 'manual' && motors) stopped = false; if (motors) notify('Motion enabled. Use external motor power and keep the linkage clear.'); };
 $('motionAmount').oninput = () => {
   const amount = value('motionAmount'); $('motionAmountOut').textContent = `±${amount/10}° (${amount/5}° total)`;
-  for (const id of ['servo1', 'servo2']) { $(id).min = 1500 - amount; $(id).max = 1500 + amount; $(id).value = clamp(value(id), 1500 - amount, 1500 + amount); $(id + 'Out').textContent = `${value(id)} µs`; }
+  for (const [i,id] of ['servo1', 'servo2'].entries()) { $(id).min = Math.max(1500 - amount,boardRanges?.min[i]??1050); $(id).max = Math.min(1500 + amount,boardRanges?.max[i]??1950); $(id).value = clamp(value(id), 1500 - amount, 1500 + amount); $(id + 'Out').textContent = `${value(id)} µs`; }
   transmit(`MOTION,${Number(motors)},${amount}`);
 };
 for (const id of ['brightness', 'sensitivity']) $(id).oninput = () => { $(id + 'Out').textContent = `${value(id)}%`; syncConfig(); if (mode === 'manual') stopped = false; };
@@ -288,11 +295,15 @@ function draw(now) {
       $('followArm').disabled=!freshPose||!vision.mapper.center||(serial.connected&&!['PCB_3_2','BREADBOARD'].includes(hardwareProfile));
       
       if(cameraFollowing&&!freshPose)haltCamera('Arm lost. Recenter.');
-      if(freshPose&&vision.mapper.center){cameraTargets=vision.targets({range:value('motionAmount'),invertPan:$('invertArmPan').checked,invertTilt:$('invertArmTilt').checked})||cameraTargets;}
+      if(freshPose&&vision.mapper.center){cameraTargets=vision.targets({range:value('motionAmount'),maxRange:Number($('motionAmount').max),invertPan:$('invertArmPan').checked,invertTilt:$('invertArmTilt').checked})||cameraTargets;}
     }
     if (analyser && !audio.paused) { analyser.getFloatFrequencyData(frequencies); }
     const playing = !audio.paused && !stopped;
     const raw = playing ? bandLevels(frequencies, context.sampleRate, analyser.fftSize) : [0, 0, 0];
+    const fingerOverride=mode==='camera'&&$('fingerColors').checked&&vision.running;
+    const fingerCount=fingerOverride?vision.fingerHold.get(now):null;
+    const fingerRGB=FINGER_COLORS[fingerCount??0];
+    $('fingerStatus').textContent=fingerOverride?(fingerCount===null?'Show one hand':`${fingerCount} · ${FINGER_NAMES[fingerCount]}`):'';
     const vivid=playing?calmColor.step(musicColor(frequencies,context.sampleRate,analyser.fftSize,raw),now):[0,0,0];
     let beat = playing ? detector.update(raw[0], now, value('sensitivity')) : 0;
     if (beat) beatFlash = now;
@@ -300,15 +311,15 @@ function draw(now) {
       levels = raw.map(n => Math.round(n * value('brightness') / 100));
       if (playing) transmit(`AUDIO,${raw.join(',')},${vivid.join(',')}`, true);
     } else if(mode==='camera'){
-      if(playing||cameraFollowing)transmit(manualFrame(playing?vivid:['red','green','blue'].map(value),1,cameraTargets),true);
+      if(playing||cameraFollowing||fingerOverride)transmit(manualFrame(fingerOverride?fingerRGB:playing?vivid:['red','green','blue'].map(value),1,cameraTargets,boardRanges),true);
     } else {
       levels = stopped ? [0, 0, 0] : ['red', 'green', 'blue'].map(id => Math.round(value(id) * value('brightness') / 100));
-      if (!stopped) transmit(manualFrame(['red', 'green', 'blue'].map(value), 1, ['servo1', 'servo2'].map(value)), true);
+      if (!stopped) transmit(manualFrame(['red', 'green', 'blue'].map(value), 1, ['servo1', 'servo2'].map(value),boardRanges), true);
     }
-    const input=mode==='camera'&&playing?vivid:mode!=='music'?['red','green','blue'].map(value):raw;
+    const input=fingerOverride?fingerRGB:mode==='camera'&&playing?vivid:mode!=='music'?['red','green','blue'].map(value):raw;
     const simulated=engine.step(input,now,config(),mode!=='music',mode==='camera'?cameraTargets:['servo1','servo2'].map(value),motors||(!serial.connected&&(mode==='camera'?cameraFollowing:$('previewMotion').checked)),mode==='music'?vivid:input);
     const fresh=serial.connected&&telemetry&&now-telemetryTime<500;
-    const output=serial.connected?(fresh?telemetry:{rgb:[0,0,0],servos:[0,0],strength:0}):stopped?{rgb:[0,0,0],servos:[0,0],strength:0}:simulated;
+    const output=serial.connected?(fresh?telemetry:{rgb:[0,0,0],servos:[0,0],strength:0}):stopped&&!fingerOverride?{rgb:[0,0,0],servos:[0,0],strength:0}:simulated;
     levels=output.rgb;
     ['bassValue','midValue','trebleValue'].forEach((id,i)=>$(id).textContent=String(levels[i]).padStart(3,'0'));
     $('previewSource').textContent=serial.connected?(fresh?'Connected':'Waiting…'):'Preview';

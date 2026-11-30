@@ -3,3 +3,6 @@ Package source: https://registry.npmjs.org/@mediapipe/tasks-vision/0.10.21
 Model: https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task
 Model documentation: https://developers.google.com/edge/mediapipe/solutions/vision/pose_landmarker
 Unmodified upstream runtime and model files are bundled for local processing.
+
+Hand model: https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
+Documentation: https://developers.google.com/edge/mediapipe/solutions/vision/hand_landmarker

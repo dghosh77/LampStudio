@@ -1,7 +1,8 @@
+import {countFingers,FingerHold} from './fingers.js';
 import {armObservation,ArmMapper,RIGHT_ARM} from './arm-mapping.js';
 export class ArmVision{
  constructor({video,canvas,status,onLoss}){
-  Object.assign(this,{video,canvas,status,onLoss});this.mapper=new ArmMapper();this.observation=null;this.timestamp=0;this.running=false;this.generation=0;this.busy=false;
+  Object.assign(this,{video,canvas,status,onLoss});this.fingerHold=new FingerHold();this.fingersEnabled=false;this.mapper=new ArmMapper();this.observation=null;this.timestamp=0;this.running=false;this.generation=0;this.busy=false;
  }
  async start(){
   await this.stop();const generation=++this.generation;this.status('Loading camera…');
@@ -25,7 +26,9 @@ export class ArmVision{
     if(data.type!=='pose')return;
     this.observation=armObservation(data.poses,this.video.videoWidth/this.video.videoHeight);
     this.timestamp=data.timestamp;
+    this.fingerHold.update(countFingers(data.hands||[]),data.timestamp);
     this.draw(data.poses);
+    if(this.fingersEnabled)this.drawHand(data.handPoints||[]);
     this.status(this.observation?`Tracking ${Math.round(this.observation.confidence*100)}% confidence`:data.poses.length>1?'One person at a time.':'Keep your right arm in view.');
    };
    this.worker.onerror=()=>{this.status('Tracking stopped: worker error.');this.onLoss();this.stop();};
@@ -34,7 +37,7 @@ export class ArmVision{
    this.timer=setInterval(async()=>{
     if(!this.running||this.busy||this.video.readyState<2||this.video.currentTime===lastVideo)return;
     lastVideo=this.video.currentTime;this.busy=true;const timestamp=performance.now();
-    try{const bitmap=await createImageBitmap(this.video);if(!this.running||generation!==this.generation){bitmap.close();return;}this.worker.postMessage({type:'frame',bitmap,timestamp},[bitmap]);}
+    try{const bitmap=await createImageBitmap(this.video);if(!this.running||generation!==this.generation){bitmap.close();return;}this.worker.postMessage({type:'frame',bitmap,timestamp,fingers:this.fingersEnabled},[bitmap]);}
     catch{this.busy=false;this.onLoss();this.stop();this.status('Camera frame unavailable.');}
    },66);
   }catch(error){if(generation===this.generation){await this.stop();this.status(`Camera unavailable: ${error.message}`);}throw error;}
@@ -45,8 +48,13 @@ export class ArmVision{
  async stop(){
   this.generation++;const cancel=this.cancelLoading;this.cancelLoading=null;cancel?.();this.running=false;clearInterval(this.timer);this.worker?.terminate();this.worker=null;
   this.stream?.getTracks().forEach(t=>t.stop());this.stream=null;this.video.srcObject=null;
-  this.observation=null;this.mapper.reset();this.timestamp=0;this.busy=false;
+  this.observation=null;this.fingerHold.reset();this.mapper.reset();this.timestamp=0;this.busy=false;
   this.canvas.getContext('2d').clearRect(0,0,this.canvas.width,this.canvas.height);
+ }
+ drawHand(hands){
+  if(hands.length!==1)return;const ctx=this.canvas.getContext('2d'),w=this.canvas.width,h=this.canvas.height;
+  ctx.strokeStyle='#fff';ctx.lineWidth=2;
+  const p=hands[0];for(const chain of [[0,1,2,3,4],[0,5,6,7,8],[5,9,10,11,12],[9,13,14,15,16],[13,17,18,19,20],[17,0]]){ctx.beginPath();chain.forEach((j,i)=>i?ctx.lineTo((1-p[j].x)*w,p[j].y*h):ctx.moveTo((1-p[j].x)*w,p[j].y*h));ctx.stroke();}
  }
  draw(poses){
   const canvas=this.canvas,w=this.video.videoWidth,h=this.video.videoHeight;canvas.width=w;canvas.height=h;

@@ -1,8 +1,8 @@
 const add=(a,b)=>a.map((v,i)=>v+b[i]),mul=(a,s)=>a.map(v=>v*s);
 const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
 const unit=a=>mul(a,1/(Math.hypot(...a)||1));
-export function lampPose(tiltUs=1500,panUs=1500){
- tiltUs=Math.max(1050,Math.min(1950,tiltUs));panUs=Math.max(1050,Math.min(1950,panUs));
+export function lampPose(tiltUs=1500,panUs=1500,limits={min:[1050,1050],max:[1950,1950]}){
+ tiltUs=Math.max(limits.min[0],Math.min(limits.max[0],tiltUs));panUs=Math.max(limits.min[1],Math.min(limits.max[1],panUs));
  const pan=(panUs-1500)*.1*Math.PI/180,tilt=(tiltUs-1500)*.1*Math.PI/180;
  const rotate=p=>[p[0]*Math.cos(pan)+p[2]*Math.sin(pan),p[1],-p[0]*Math.sin(pan)+p[2]*Math.cos(pan)];
  const base=[0,20,0],elbow=rotate([-80,190,0]);
@@ -18,7 +18,7 @@ export class Lamp3D{
  }
  reset(){this.yaw=-Math.PI/2;this.pitch=0;}
  draw(servos,rgb){
-  servos.forEach((v,i)=>{if(v)this.last[i]=v;});const pose=lampPose(...this.last),cv=this.canvas;
+  servos.forEach((v,i)=>{if(v)this.last[i]=v;});const pose=lampPose(...this.last,this.limits),cv=this.canvas;
   const r=cv.getBoundingClientRect(),dpr=Math.min(devicePixelRatio||1,2);if(cv.width!==r.width*dpr||cv.height!==r.height*dpr){cv.width=r.width*dpr;cv.height=r.height*dpr;}
   const w=cv.width,h=cv.height,scale=Math.min(w/440,h/330),ctx=cv.getContext('2d');ctx.clearRect(0,0,w,h);
   const camera=p=>{const x=p[0]*Math.cos(this.yaw)+p[2]*Math.sin(this.yaw),z=-p[0]*Math.sin(this.yaw)+p[2]*Math.cos(this.yaw);return [x,(p[1]-130)*Math.cos(this.pitch)-z*Math.sin(this.pitch),(p[1]-130)*Math.sin(this.pitch)+z*Math.cos(this.pitch)];};
