@@ -20,9 +20,9 @@ let wave = new Float32Array(220), levels = [0, 0, 0];
 const detector = new BeatDetector();
 const calmColor=new CalmColor();
 const engine = new OutputEngine();
-let boardRanges=null;
+let boardRanges=null,motionLimit=200;
 let telemetry = null, telemetryTime = 0, hardwareProfile='';
-const config = () => ({brightness:value("brightness"),sensitivity:value("sensitivity"),hold:value("holdTime"),slew:value("slewRate"),gap:value("beatGap"),amount:value("motionAmount")});
+const config = () => ({brightness:100,sensitivity:50,hold:280,slew:1000,gap:240,amount:motionLimit});
 function syncConfig(){const c=config();transmit(`CONFIG,${c.brightness},${c.sensitivity},${c.hold},${c.slew},${c.gap}`);}
 const tracks = [{name: 'Studio pulse', detail: 'An original 24-second loop / 100 BPM', duration: 24, builtin: true, url: null, wave: null}];
 const value = id => Number($(id).value);
@@ -31,7 +31,7 @@ function transmit(line, frame = false) { if (serial.connected) serial.send(line,
 function setMotion(on) {
   motors = Boolean(on && serial.connected); $('motionToggle').setAttribute('aria-checked', String(motors));
   $('motionHelp').textContent = motors ? 'On · external 5 V' : serial.connected ? 'Off' : 'Connect to enable';
-  transmit(`MOTION,${Number(motors)},${value('motionAmount')}`);
+  transmit(`MOTION,${Number(motors)},${config().amount}`);
 }
 function connectionUI() {
   const connected = serial.connected;
@@ -43,7 +43,7 @@ function connectionUI() {
   $('outputMode').textContent = connected ? 'BOARD OUTPUT' : 'LOCAL PREVIEW';
   $('controlNote').textContent = connected ? `${$('transport').value==='ble'?'Bluetooth':'USB'} connected. Showing commanded outputs.` : 'Preview works without a lamp. Connect by USB or Bluetooth for physical output.';
   $('footerStatus').textContent = connected ? `ESP32-S3 / ${$('transport').value==='ble'?'Bluetooth LE':'USB'} / ${hardwareProfile||'profile unreported'}` : 'Disconnected';
-  setMotion(false);
+  setMotion(connected&&mode!=='camera');
   if(connected) syncConfig();
 }
 serial.addEventListener('status', event => { connectionUI(); if (!serial.connected) { stopAll(false); notify(event.detail); } });
@@ -52,7 +52,7 @@ serial.addEventListener('line', event => {
   if(event.detail.startsWith('PROFILE,')){hardwareProfile=event.detail.split(',')[1];$('footerStatus').textContent=`ESP32-S3 / ${hardwareProfile}`;}
   if(event.detail.startsWith('RANGES,')){
     const r=event.detail.split(',').slice(1).map(Number);
-    if(r.length===4&&r.every(Number.isFinite)&&r[0]>=600&&r[1]<=2400&&r[2]>=600&&r[3]<=2400&&r[0]<1500&&r[1]>1500&&r[2]<1500&&r[3]>1500){boardRanges={min:[r[0],r[2]],max:[r[1],r[3]]};model.limits=boardRanges;$('motionAmount').max=Math.max(1500-r[0],r[1]-1500,1500-r[2],r[3]-1500);$('motionAmount').value=Math.min(600,Number($('motionAmount').max));$('motionAmount').oninput();$('rangeNote').textContent=`Pan ${((r[3]-r[2])/10).toFixed(0)}° / Tilt ${((r[1]-r[0])/10).toFixed(0)}° max`;}
+    if(r.length===4&&r.every(Number.isFinite)&&r[0]>=600&&r[1]<=2400&&r[2]>=600&&r[3]<=2400&&r[0]<1500&&r[1]>1500&&r[2]<1500&&r[3]>1500){boardRanges={min:[r[0],r[2]],max:[r[1],r[3]]};model.limits=boardRanges;motionLimit=Math.min(200,1500-r[0],r[1]-1500,1500-r[2],r[3]-1500);$('motionAmount').max=motionLimit;$('motionAmount').value=motionLimit;$('motionAmount').oninput();$('rangeNote').textContent='';}
   }
   if(event.detail.startsWith('STATE,')) {
     const v=event.detail.split(',').slice(1).map(Number);
@@ -64,8 +64,8 @@ serial.addEventListener('line', event => {
 $('connect').onclick = async () => {
   if (connecting) return;
   if (serial.connected) { stopAll(); await serial.disconnect(); hardwareProfile=''; return; }
-  boardRanges=null;model.limits=undefined;$('motionAmount').max=450;$('motionAmount').value=Math.min(450,value('motionAmount'));$('motionAmount').oninput();$('rangeNote').textContent='90° maximum';hardwareProfile='';connecting = true; $('transport').disabled=true; $('connect').disabled = true; $('connect').textContent = 'Connecting…';
-  try { stopAll(); await serial.connect(); transmit('SOURCE,WEB'); notify('Connected. Motor motion stays off until you enable it.'); }
+  boardRanges=null;motionLimit=200;model.limits=undefined;$('motionAmount').max=200;$('motionAmount').value=200;$('motionAmount').oninput();$('rangeNote').textContent='';hardwareProfile='';connecting = true; $('transport').disabled=true; $('connect').disabled = true; $('connect').textContent = 'Connecting…';
+  try { stopAll(); await serial.connect(); transmit('SOURCE,WEB'); setMotion(mode!=='camera'); notify('Connected. Music motion is on.'); }
   catch (error) { notify(error.name==='NotFoundError'?'Choose the Lamp Studio ESP32 in the Bluetooth device list.':error.message); }
   finally { connecting = false; $('connect').disabled = false; connectionUI(); }
 };
@@ -133,8 +133,8 @@ async function playAudio() {
     if (!audio.src) await selectTrack(current);
     await ensureAudio().resume();
     stopped = false; await audio.play();
-    if(serial.connected) transmit('SOURCE,WEB');
-    transmit(`MOTION,${Number(motors)},${value('motionAmount')}`); updatePlayback();
+    if(serial.connected){transmit('SOURCE,WEB');setMotion(mode!=='camera'||cameraFollowing);}
+    updatePlayback();
   } catch (error) { stopped = true; notify(`Could not play this track: ${error.message}`); }
 }
 function stopAll(send = true) {
@@ -228,7 +228,7 @@ function setMode(next) {
   const keepSong=(mode==='music'||mode==='camera')&&(next==='music'||next==='camera');
   if(keepSong){stopCameraMotion();}else{stopAll();}
   if(mode==='camera'&&next!=='camera')vision.stop(); mode = next;
-  if(serial.connected)transmit('SOURCE,WEB');
+  if(serial.connected){transmit('SOURCE,WEB');setMotion(mode!=='camera');}
   $('cameraMode').setAttribute('aria-pressed',String(mode==='camera'));
   $('cameraPanel').hidden=mode!=='camera';document.querySelector('.player').hidden=false;document.querySelector('.workspace-grid').classList.toggle('camera-layout',mode==='camera');
   $('motionToggle').disabled=!serial.connected||mode==='camera';
@@ -239,8 +239,8 @@ function setMode(next) {
   else if(mode==='manual')$('motionHelp').textContent=serial.connected?'Enable motion; sliders set tilt and pan.':'Connect to enable motion.';
   else $('motionHelp').textContent=serial.connected?'Enable motion, then play to sync.':'Connect to enable motion.';
   $('musicMode').setAttribute('aria-pressed', String(mode === 'music')); $('manualMode').setAttribute('aria-pressed', String(mode === 'manual'));
-  $('musicControls').hidden = mode !== 'music'; $('manualLights').hidden = mode === 'music'; $('positions').hidden = mode !== 'manual';
-  if (mode === 'manual') { stopped = false; notify('Manual mode: sliders control light levels. Enable servo motion separately to move motors.'); }
+  $('musicControls').hidden = true; $('manualLights').hidden = mode !== 'manual'; $('positions').hidden = true;
+  if (mode === 'manual') { stopped = false; notify('Manual mode sets color. Choose Music sync for beat-driven motion.'); }
 }
 $('fingerColors').onchange=()=>{vision.fingersEnabled=$('fingerColors').checked;vision.fingerHold.reset();};
 $('cameraMode').onclick=()=>setMode('camera');
@@ -278,7 +278,7 @@ $('startCamera').onclick=async()=>{
 };
 $('stopCamera').onclick=()=>{haltCamera('Camera off');vision.stop();$('cameraStatus').textContent='Camera off';};
 $('calibrateArm').onclick=()=>{
- stopCameraMotion();if(vision.calibrate())$('followStatus').textContent='Centered';
+ stopCameraMotion();if(vision.calibrate()){cameraFollowing=true;stopped=false;setMotion(serial.connected);$('followStatus').textContent=serial.connected?'Tracking · motors on':'Tracking preview';}
 };
 $('followArm').onclick=()=>{
  if(cameraFollowing){stopCameraMotion();return;}
@@ -292,14 +292,14 @@ function draw(now) {
   if (now - lastFrame >= 40) {
     lastFrame = now;
     if(mode==='camera'){
-      if(cameraAutoCalibrate&&vision.fresh(now)){vision.calibrate();cameraAutoCalibrate=false;$('followStatus').textContent='Preview ready';}
+      if(cameraAutoCalibrate&&vision.fresh(now)){vision.calibrate();cameraAutoCalibrate=false;cameraFollowing=true;stopped=false;setMotion(serial.connected);$('followStatus').textContent=serial.connected?'Tracking · motors on':'Tracking preview';}
       const freshPose=vision.fresh(now);
       if(vision.running&&now-vision.timestamp>=750)$('cameraStatus').textContent='Waiting for camera…';
       $('calibrateArm').disabled=!freshPose;
       $('followArm').disabled=!freshPose||!vision.mapper.center||(serial.connected&&!['PCB_3_2','BREADBOARD'].includes(hardwareProfile));
       
       if(cameraFollowing&&!freshPose)haltCamera('Arm lost. Recenter.');
-      if(freshPose&&vision.mapper.center){cameraTargets=vision.targets({range:value('motionAmount'),maxRange:Number($('motionAmount').max),invertPan:$('invertArmPan').checked,invertTilt:$('invertArmTilt').checked})||cameraTargets;}
+      if(freshPose&&vision.mapper.center){cameraTargets=vision.targets({range:config().amount,maxRange:config().amount,invertPan:$('invertArmPan').checked,invertTilt:$('invertArmTilt').checked})||cameraTargets;}
     }
     if (analyser && !audio.paused) { analyser.getFloatFrequencyData(frequencies); }
     const playing = !audio.paused && !stopped;
@@ -322,12 +322,14 @@ function draw(now) {
       if (!stopped) transmit(manualFrame(['red', 'green', 'blue'].map(value), 1, ['servo1', 'servo2'].map(value),boardRanges), true);
     }
     const input=fingerOverride?fingerRGB:mode==='camera'&&playing?vivid:mode!=='music'?['red','green','blue'].map(value):raw;
-    const simulated=engine.step(input,now,config(),mode!=='music',mode==='camera'?cameraTargets:['servo1','servo2'].map(value),motors||(!serial.connected&&(mode==='camera'?cameraFollowing:$('previewMotion').checked)),mode==='music'?vivid:input);
+    const previewMotion=(mode==='music'&&playing)||(mode==='camera'&&cameraFollowing)||(mode==='manual'&&motors&&!stopped);
+    const simulated=engine.step(input,now,config(),mode!=='music',mode==='camera'?cameraTargets:['servo1','servo2'].map(value),previewMotion,mode==='music'?vivid:input);
     const fresh=serial.connected&&telemetry&&now-telemetryTime<500;
-    const output=serial.connected?(fresh?telemetry:{rgb:[0,0,0],servos:[0,0],strength:0}):stopped&&!fingerOverride?{rgb:[0,0,0],servos:[0,0],strength:0}:simulated;
+    const output=serial.connected&&fresh?telemetry:stopped&&!fingerOverride?{rgb:[0,0,0],servos:[0,0],strength:0}:simulated;
     levels=output.rgb;
     ['bassValue','midValue','trebleValue'].forEach((id,i)=>$(id).textContent=String(levels[i]).padStart(3,'0'));
     $('previewSource').textContent=serial.connected?(fresh?'Connected':'Waiting…'):'Preview';
+    if(mode==='music'&&playing)$('previewSource').textContent='SYNC PREVIEW';
     $('beatLabel').textContent=mode==='camera'?(playing?'Music + arm':'Arm'):mode==='manual'?'Manual':`Beat ${output.strength}%`;
     const color=`rgb(${levels.join(',')})`, intensity=Math.max(...levels)/255;
     $('colorSwatch').style.backgroundColor=color;
@@ -335,7 +337,7 @@ function draw(now) {
     $('colorRGB').textContent=`RGB ${levels.join(' / ')}`;
     $('colorSource').textContent=serial.connected?(fresh?'ESP32 OUTPUT COLOR':'OUTPUT UNAVAILABLE'):'CALCULATED COLOR';
     const previewOnly=mode==='camera'&&!cameraFollowing&&vision.fresh(now)&&vision.mapper.center;
-    const pose=model.draw(previewOnly?cameraTargets:output.servos,levels);
+    const pose=model.draw(previewOnly?cameraTargets:mode==='music'&&playing?simulated.servos:output.servos,levels);
     if(previewOnly)$('previewSource').textContent='Preview · motors off';
     if(mode==='camera'&&vision.fresh(now)&&vision.mapper.center)$('followStatus').textContent=`${cameraFollowing&&serial.connected?'Motors on':'Preview'} / tilt ${((cameraTargets[0]-1500)/10).toFixed(0)}° / pan ${((cameraTargets[1]-1500)/10).toFixed(0)}°`;
     $('tiltAngle').textContent=`Tilt ${pose.tilt.toFixed(1)}°`;
