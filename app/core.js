@@ -31,6 +31,37 @@ export function manualFrame(rgb, brightness, positions, limits=null) {
   const servos = positions.map((n,i) => Math.round(clamp(n, limits?.min[i]??1050, limits?.max[i]??1950)));
   return `CONTROL,${colors.join(',')},${servos.join(',')}`;
 }
+
+export class MusicMotion {
+  constructor() { this.reset(); }
+  reset() {
+    this.time = null;
+    this.beatTime = null;
+    this.beatPeriod = 0.5;
+    this.phase = 0;
+    this.energy = 0;
+  }
+  step(time, onset, bass, range) {
+    if (this.time === null || time < this.time || time - this.time > 0.5) {
+      this.reset();
+      this.time = time;
+    }
+    const dt = time - this.time;
+    this.time = time;
+    if (onset) {
+      const gap = this.beatTime === null ? 0 : time - this.beatTime;
+      if (gap >= 0.28 && gap <= 1.15) this.beatPeriod += (gap - this.beatPeriod) * 0.22;
+      this.beatTime = time;
+    }
+    // Eight beats per base sweep, like the Arduino. Keep phase continuous as tempo changes.
+    this.phase = (this.phase + dt * 2 * Math.PI / (8 * this.beatPeriod)) % (2 * Math.PI);
+    this.energy += (clamp(bass / 180, 0, 1) - this.energy) * (1 - Math.exp(-dt / 0.3));
+    const pan = range * Math.sin(this.phase);
+    const tilt = range * (0.5 + 0.45 * this.energy) * Math.sin(2 * this.phase);
+    return [Math.round(1500 + tilt), Math.round(1500 + pan)];
+  }
+}
+
 // Mirrors firmware control logic for disconnected preview only.
 export class OutputEngine {
   constructor() { this.reset(); }

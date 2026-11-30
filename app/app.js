@@ -3,24 +3,25 @@ import {ArmVision} from './vision.js';
 import {requestBluetoothPort} from './bluetooth.js';
 import {Lamp3D} from './lamp3d.js';
 import {loadTracks, saveTrack, deleteTrack} from './library.js';
-import {clamp, clock, bandLevels, musicColor, CalmColor, BeatDetector, manualFrame, OutputEngine} from './core.js';
+import {clamp, clock, bandLevels, musicColor, CalmColor, BeatDetector, manualFrame, MusicMotion} from './core.js';
 import {LampSerial} from './serial.js';
 const $ = id => document.getElementById(id);
 const serial = new LampSerial({requestPort:()=> $('transport').value==='ble'?requestBluetoothPort():navigator.serial?.requestPort()||Promise.reject(new Error('Use Chrome or Edge for USB.')),addEventListener(){}});
 let cameraAutoCalibrate=false;
-let cameraFollowing=false, cameraTargets=[1500,1500];
-let cameraArming = null, cameraFrameAt = -Infinity, lastFrameError = '';
+let cameraFollowing = false, cameraTilt = 1500;
+let motionArming = null, controlFrameAt = -Infinity, lastFrameError = '';
+let webSourceReady = false;
 const vision=new ArmVision({video:$('cameraVideo'),canvas:$('cameraOverlay'),status:text=>$('cameraStatus').textContent=text,onLoss:()=>haltCamera('Tracking lost. Recenter.')});
 const model=new Lamp3D($('lampModel'));
 $('resetView').onclick=()=>model.reset();
 const audio = new Audio(); audio.preload = 'metadata';
 let context, analyser, volumeNode, frequencies;
 let current = 0, mode = 'music', motors = false, stopped = true, connecting = false;
-let busyLoading = false, loadVersion = 0, noticeTimer, beatFlash = 0, lastFrame = 0;
+let busyLoading = false, loadVersion = 0, noticeTimer, lastFrame = 0;
 let wave = new Float32Array(220), levels = [0, 0, 0];
 const detector = new BeatDetector();
 const calmColor=new CalmColor();
-const engine = new OutputEngine();
+const musicMotion = new MusicMotion();
 let boardRanges=null, motionLimit=200;
 let telemetry = null, telemetryTime = 0, hardwareProfile='';
 const config = () => ({brightness:100,sensitivity:50,hold:280,slew:1000,gap:240,amount:motionLimit});
@@ -69,13 +70,15 @@ $('connect').onclick = async () => {
   if (serial.connected) { stopAll(); await serial.disconnect(); hardwareProfile=''; return; }
   boardRanges=null;motionLimit=200;model.limits=undefined;$('motionAmount').max=200;$('motionAmount').value=200;$('motionAmount').oninput();$('rangeNote').textContent='';hardwareProfile='';connecting = true; $('transport').disabled=true; $('connect').disabled = true; $('connect').textContent = 'Connecting…';
   try {
-    stopAll();
     await serial.connect();
-    if (mode !== 'camera') transmit('SOURCE,WEB');
-    notify(mode === 'camera' ? 'Connected. Start camera to track.' : 'Connected. Play to sync.');
+    notify(mode === 'camera' ? 'Connected. Play music or start camera.' : 'Connected. Play to sync.');
   }
   catch (error) { notify(error.name==='NotFoundError'?'Choose Lamp Studio ESP32 in the Bluetooth device list.':error.message); }
-  finally { connecting = false; $('connect').disabled = false; connectionUI(); }
+  finally {
+    connecting = false; $('connect').disabled = false; connectionUI();
+    if (serial.connected && mode === 'manual') transmit('SOURCE,WEB');
+    else void syncWebOutput();
+  }
 };
 function ensureAudio() {
   if (!context) {
@@ -123,8 +126,8 @@ async function decodeTrack(track) {
 async function selectTrack(index, autoplay = false) {
   const version = ++loadVersion; busyLoading = true;
   audio.pause();
-  if (mode !== 'camera') transmit('STOP');
-  detector.reset();calmColor.reset(); levels = [0, 0, 0];
+  if (mode !== 'manual') void syncWebOutput();
+  resetMusic();
   current = clamp(index, 0, tracks.length - 1); const track = tracks[current];
   if (track.builtin && !track.url) { track.blob = demoWav(); track.url = URL.createObjectURL(track.blob); }
   audio.src = track.url; audio.load();
@@ -143,19 +146,32 @@ async function playAudio() {
     if (!audio.src) await selectTrack(current);
     await ensureAudio().resume();
     stopped = false; await audio.play();
-    if (serial.connected && mode !== 'camera') {
-      transmit('SOURCE,WEB');
-      setMotion(true);
-    }
+    if (mode !== 'manual') void syncWebOutput();
     updatePlayback();
   } catch (error) { stopped = true; notify(`Could not play this track: ${error.message}`); }
 }
 function stopAll(send = true) {
-  cancelCameraArm();
-  cameraFollowing=false; $('followArm').textContent='Enable motors'; $('followStatus').textContent='Motors off';
-  stopped = true; audio.pause(); levels = [0, 0, 0]; detector.reset();calmColor.reset(); engine.reset();
-  if (send) transmit('STOP');
-  setMotion(false, false); updatePlayback();
+  cameraAutoCalibrate = false;
+  cameraFollowing = false;
+  cameraTilt = 1500;
+  $('followArm').textContent = 'Follow tilt';
+  $('followStatus').textContent = 'Motors off';
+  stopped = true;
+  audio.pause();
+  resetMusic();
+  stopWebMotion(send);
+  updatePlayback();
+}
+function resetMusic() {
+  detector.reset();
+  calmColor.reset();
+  musicMotion.reset();
+}
+function pauseAudio() {
+  audio.pause();
+  resetMusic();
+  if (mode !== 'manual') void syncWebOutput();
+  updatePlayback();
 }
 function updatePlayback() {
   const playing = !audio.paused;
@@ -228,41 +244,44 @@ document.addEventListener('dragenter', event => { event.preventDefault(); dragDe
 document.addEventListener('dragover', event => event.preventDefault());
 document.addEventListener('dragleave', () => { if (--dragDepth <= 0) document.body.classList.remove('dragging'); });
 document.addEventListener('drop', event => { event.preventDefault(); dragDepth = 0; document.body.classList.remove('dragging'); addFiles(event.dataTransfer.files); });
-$('play').onclick = () => {if(audio.paused){playAudio();}else if(mode==='camera'){audio.pause();levels=[0,0,0];detector.reset();calmColor.reset();updatePlayback();}else{stopAll();}};
+$('play').onclick = () => { if (audio.paused) void playAudio(); else pauseAudio(); };
 $('previous').onclick = () => selectTrack((current - 1 + tracks.length) % tracks.length, !audio.paused);
 $('next').onclick = () => selectTrack((current + 1) % tracks.length, !audio.paused);
 $('repeat').onclick = () => { audio.loop = !audio.loop; $('repeat').setAttribute('aria-pressed', String(audio.loop)); };
 audio.onended = () => {
   if (current + 1 < tracks.length) selectTrack(current + 1, true);
-  else if (mode === 'camera') updatePlayback();
-  else stopAll();
+  else pauseAudio();
 };
 audio.onpause = updatePlayback; audio.onplay = updatePlayback;
 audio.onerror = () => { stopAll(); notify('This audio file could not be played. Try a WAV or MP3 file.'); };
-$('seek').oninput = () => { if (Number.isFinite(audio.duration)) { audio.currentTime = value('seek') / 1000 * audio.duration; detector.reset();calmColor.reset(); } };
+$('seek').oninput = () => { if (Number.isFinite(audio.duration)) { audio.currentTime = value('seek') / 1000 * audio.duration; resetMusic(); } };
 $('volume').oninput = () => { if (volumeNode) volumeNode.gain.value = value('volume') / 100; };
 function setMode(next) {
+  if (mode === next) return;
   const keepSong=(mode==='music'||mode==='camera')&&(next==='music'||next==='camera');
-  if(keepSong){stopCameraMotion();}else{stopAll();}
+  if (!keepSong) stopAll();
+  else if (mode === 'camera') stopCameraMotion();
   if(mode==='camera'&&next!=='camera')vision.stop(); mode = next;
-  if (serial.connected && mode !== 'camera') {
-    transmit('SOURCE,WEB');
-    setMotion(mode === 'manual' || (keepSong && !audio.paused));
-  }
+  if (serial.connected && mode === 'manual') transmit('SOURCE,WEB');
+  else void syncWebOutput();
   $('cameraMode').setAttribute('aria-pressed',String(mode==='camera'));
   $('cameraPanel').hidden=mode!=='camera';document.querySelector('.player').hidden=false;document.querySelector('.workspace-grid').classList.toggle('camera-layout',mode==='camera');
   $('motionToggle').disabled=!serial.connected||mode==='camera';
   $('play').disabled=false;
   for(const id of ['holdTime','beatGap']){$(id).hidden=mode==='camera';$(id).previousElementSibling.hidden=mode==='camera';}
   if(mode==='camera'){
-    $('followArm').textContent = serial.connected ? 'Enable motors' : 'Follow arm';
+    $('followArm').textContent = 'Follow tilt';
     if (!vision.running) $('cameraStatus').textContent = 'Camera off';
   }
   $('musicMode').setAttribute('aria-pressed', String(mode === 'music')); $('manualMode').setAttribute('aria-pressed', String(mode === 'manual'));
   $('musicControls').hidden = true; $('manualLights').hidden = mode !== 'manual'; $('positions').hidden = true;
   if (mode === 'manual') { stopped = false; notify('Manual mode sets color. Choose Music sync for beat-driven motion.'); }
 }
-$('fingerColors').onchange=()=>{vision.fingersEnabled=$('fingerColors').checked;vision.fingerHold.reset();};
+$('fingerColors').onchange=()=>{
+  vision.fingersEnabled = $('fingerColors').checked;
+  vision.fingerHold.reset();
+  void syncWebOutput();
+};
 $('cameraMode').onclick=()=>setMode('camera');
 $('musicMode').onclick = () => setMode('music'); $('manualMode').onclick = () => setMode('manual');
 $('motionToggle').onclick = () => { setMotion(!motors); if (mode === 'manual' && motors) stopped = false; if (motors) notify('Motion enabled. Use external motor power and keep the linkage clear.'); };
@@ -285,148 +304,168 @@ function canvasContext(id) {
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   const ctx = canvas.getContext('2d'); ctx.clearRect(0, 0, w, h); return {ctx, w, h};
 }
-function cancelCameraArm() {
-  cameraAutoCalibrate = false;
-  cameraArming?.abort();
-  cameraArming = null;
+function webMotionWanted() {
+  return ((mode === 'music' || mode === 'camera') && !audio.paused && !stopped)
+    || (mode === 'camera' && cameraFollowing);
 }
-function stopCameraMotion(){
- cancelCameraArm();
- cameraFollowing = false;
- cameraTargets = [1500, 1500];
- $('followArm').textContent = serial.connected ? 'Enable motors' : 'Follow arm';
- setMotion(false, false);
- transmit('STOP');
+function fingerColorsWanted() {
+  return mode === 'camera' && vision.running && $('fingerColors').checked;
 }
-function haltCamera(message){
- stopCameraMotion();vision.mapper.reset();$('followStatus').textContent=message;
+function webOutputWanted() {
+  return webMotionWanted() || fingerColorsWanted();
 }
-async function followCamera() {
-  if (mode !== 'camera' || connecting || cameraArming || cameraFollowing ||
-      !vision.fresh() || !vision.mapper.center) return;
-  if (!serial.connected) {
-    cameraFollowing = true;
-    stopped = false;
-    $('followArm').textContent = 'Pause tracking';
-    $('followStatus').textContent = 'Tracking preview';
+function stopWebMotion(send = true) {
+  motionArming?.abort();
+  motionArming = null;
+  webSourceReady = false;
+  telemetry = null;
+  setMotion(false, false);
+  if (send) transmit('STOP');
+}
+async function syncWebOutput() {
+  if (!serial.connected || connecting || mode === 'manual') return;
+  if (!webOutputWanted()) {
+    if (webSourceReady || motionArming || motors) stopWebMotion();
     return;
   }
+  if (motionArming || (webSourceReady && motors === webMotionWanted())) return;
   const arm = new AbortController();
-  cameraArming = arm;
-  $('followArm').textContent = 'Cancel';
-  $('followStatus').textContent = 'Switching ESP32 to web control…';
+  motionArming = arm;
+  telemetry = null;
   try {
-    await serial.command('SOURCE,WEB', 'SOURCE,WEB', arm.signal);
-    arm.signal.throwIfAborted();
-    await serial.command(`MOTION,1,${config().amount}`, 'OK MOTION', arm.signal);
-    arm.signal.throwIfAborted();
-    if (!vision.fresh()) {
-      haltCamera('Arm lost. Recenter.');
-      return;
+    if (!webSourceReady) {
+      await serial.command('SOURCE,WEB', 'SOURCE,WEB', arm.signal);
+      arm.signal.throwIfAborted();
+      webSourceReady = true;
     }
-    setMotion(true, false);
-    cameraFollowing = true;
-    stopped = false;
-    telemetry = null;
-    cameraFrameAt = -Infinity;
-    $('followArm').textContent = 'Disable motors';
-    $('followStatus').textContent = 'Motors enabled. Waiting for board PWM…';
+    while (motors !== webMotionWanted()) {
+      const enable = webMotionWanted();
+      await serial.command(`MOTION,${Number(enable)},${Math.max(50, config().amount)}`, 'OK MOTION', arm.signal);
+      arm.signal.throwIfAborted();
+      setMotion(enable, false);
+    }
+    controlFrameAt = -Infinity;
   } catch (error) {
-    if (!arm.signal.aborted) haltCamera(error.message);
+    if (!arm.signal.aborted) {
+      stopWebMotion();
+      notify(error.message);
+    }
   } finally {
-    if (cameraArming === arm) cameraArming = null;
+    if (motionArming === arm) motionArming = null;
   }
+}
+function stopCameraMotion() {
+  cameraAutoCalibrate = false;
+  cameraFollowing = false;
+  cameraTilt = 1500;
+  $('followArm').textContent = 'Follow tilt';
+  void syncWebOutput();
+}
+function haltCamera(message) {
+  stopCameraMotion();
+  vision.mapper.reset();
+  $('followStatus').textContent = message;
+}
+function followCamera() {
+  if (mode !== 'camera' || cameraFollowing || !vision.fresh() || !vision.mapper.center) return;
+  cameraFollowing = true;
+  stopped = false;
+  $('followArm').textContent = 'Pause tilt';
+  $('followStatus').textContent = 'Tracking tilt';
+  void syncWebOutput();
 }
 $('startCamera').onclick=async()=>{
  haltCamera('Motors off');$('startCamera').disabled=true;
- try{await vision.start();cameraAutoCalibrate=true;}catch(error){if(error.name!=='AbortError')notify(error.message);}
+ try{await vision.start();cameraAutoCalibrate=true;void syncWebOutput();}catch(error){if(error.name!=='AbortError')notify(error.message);}
  finally{$('startCamera').disabled=false;}
 };
-$('stopCamera').onclick=()=>{haltCamera('Camera off');vision.stop();$('cameraStatus').textContent='Camera off';};
+$('stopCamera').onclick=()=>{vision.stop();haltCamera('Camera off');$('cameraStatus').textContent='Camera off';};
 $('calibrateArm').onclick=()=>{
  stopCameraMotion();
  if (vision.calibrate()) void followCamera();
 };
 $('followArm').onclick=()=>{
- if (cameraFollowing || cameraArming) {
+ if (cameraFollowing) {
    stopCameraMotion();
    $('followStatus').textContent = 'Tracking paused';
  } else {
    void followCamera();
  }
 };
-for(const id of ['invertArmPan','invertArmTilt'])$(id).onchange=()=>haltCamera('Recenter to continue.');
+$('invertArmTilt').onchange = () => haltCamera('Recenter to continue.');
 function draw(now) {
   try {
   if (now - lastFrame >= 40) {
     lastFrame = now;
-    if(mode==='camera'){
-      const freshPose=vision.fresh(now);
-      if (cameraAutoCalibrate && freshPose && !connecting && vision.calibrate()) {
-        cameraAutoCalibrate = false;
-        void followCamera();
-      }
-      if(vision.running&&now-vision.timestamp>=750)$('cameraStatus').textContent='Waiting for camera…';
-      $('calibrateArm').disabled=!freshPose;
-      $('followArm').disabled = connecting || (!cameraArming && (!freshPose || !vision.mapper.center));
-      
-      if ((cameraFollowing || cameraArming) && !freshPose) haltCamera('Arm lost. Recenter.');
-      if (freshPose && vision.mapper.center) {
-        cameraTargets = vision.targets({
-          range: config().amount, maxRange: config().amount,
-          invertPan: $('invertArmPan').checked, invertTilt: $('invertArmTilt').checked
-        }) || cameraTargets;
-      }
-    }
-    if (analyser && !audio.paused) { analyser.getFloatFrequencyData(frequencies); }
+    const inCamera = mode === 'camera';
     const playing = !audio.paused && !stopped;
-    const raw = playing ? bandLevels(frequencies, context.sampleRate, analyser.fftSize) : [0, 0, 0];
-    const fingerOverride=mode==='camera'&&$('fingerColors').checked&&vision.running;
-    const fingerCount=fingerOverride?vision.fingerHold.get(now):null;
-    const fingerRGB=FINGER_COLORS[fingerCount??0];
-    $('fingerStatus').textContent=fingerOverride?(fingerCount===null?'Show one hand':`${fingerCount} · ${FINGER_NAMES[fingerCount]}`):'';
-    const vivid=playing?calmColor.step(musicColor(frequencies,context.sampleRate,analyser.fftSize,raw),now):[0,0,0];
-    let beat = playing ? detector.update(raw[0], now, value('sensitivity')) : 0;
-    if (beat) beatFlash = now;
-    if (mode === 'music') {
-      levels = raw.map(n => Math.round(n * value('brightness') / 100));
-      if (playing) transmit(`AUDIO,${raw.join(',')},${vivid.join(',')}`, true);
-    } else if(mode==='camera'){
-      if (serial.connected && motors && cameraFollowing && now - cameraFrameAt >= 66) {
-        cameraFrameAt = now;
-        // Arduino CONTROL takes tilt (GPIO 4) before pan (GPIO 5).
-        const rgb = fingerOverride ? fingerRGB : playing ? vivid : ['red','green','blue'].map(value);
-        transmit(manualFrame(rgb, 1, cameraTargets, boardRanges), true);
+    if (inCamera) {
+      const freshPose = vision.fresh(now);
+      if (cameraAutoCalibrate && freshPose && vision.calibrate()) {
+        cameraAutoCalibrate = false;
+        followCamera();
       }
-    } else {
-      levels = stopped ? [0, 0, 0] : ['red', 'green', 'blue'].map(id => Math.round(value(id) * value('brightness') / 100));
-      if (!stopped) transmit(manualFrame(['red', 'green', 'blue'].map(value), 1, ['servo1', 'servo2'].map(value),boardRanges), true);
+      if (vision.running && now - vision.timestamp >= 750) $('cameraStatus').textContent = 'Waiting for camera…';
+      $('calibrateArm').disabled = !freshPose;
+      $('followArm').disabled = !cameraFollowing && (!freshPose || !vision.mapper.center);
+      if (cameraFollowing && !freshPose) haltCamera(playing ? 'Arm lost. Pan continues.' : 'Arm lost. Recenter.');
+      if (cameraFollowing && freshPose) {
+        const cameraTarget = vision.targets({
+          range: config().amount,
+          maxRange: config().amount,
+          invertTilt: $('invertArmTilt').checked,
+          tiltOnly: true
+        });
+        if (cameraTarget) [cameraTilt] = cameraTarget;
+      }
     }
-    const input=fingerOverride?fingerRGB:mode==='camera'&&playing?vivid:mode!=='music'?['red','green','blue'].map(value):raw;
-    const localMotion=mode==='music'?playing:mode==='camera'?cameraFollowing:motors&&!stopped;
-    const simulated=engine.step(input,now,config(),mode!=='music',mode==='camera'?cameraTargets:['servo1','servo2'].map(value),localMotion,mode==='music'?vivid:input);
-    const fresh=serial.connected&&telemetry&&now-telemetryTime<500;
-    const output=serial.connected?(fresh?telemetry:simulated):stopped&&!fingerOverride?{rgb:[0,0,0],servos:[0,0],strength:0}:simulated;
-    levels=output.rgb;
+
+    if (playing) analyser.getFloatFrequencyData(frequencies);
+    const raw = playing ? bandLevels(frequencies, context.sampleRate, analyser.fftSize) : [0, 0, 0];
+    const beat = playing ? detector.update(raw[0], now, config().sensitivity) : 0;
+    const songColor = playing ? calmColor.step(musicColor(frequencies, context.sampleRate, analyser.fftSize, raw), now) : [0, 0, 0];
+    const fingerEnabled = fingerColorsWanted();
+    const fingerCount = fingerEnabled ? vision.fingerHold.get(now) : null;
+    $('fingerStatus').textContent = fingerEnabled
+      ? (fingerCount === null ? 'Show one hand' : `${fingerCount} · ${FINGER_NAMES[fingerCount]}`) : '';
+
+    const active = mode === 'manual' ? !stopped : webOutputWanted();
+    if (!active && mode !== 'manual' && (webSourceReady || motionArming || motors)) stopWebMotion();
+    const [songTilt, songPan] = playing ? musicMotion.step(audio.currentTime, beat, raw[0], config().amount) : [1500, 1500];
+    let positions;
+    if (mode === 'manual') {
+      positions = ['servo1', 'servo2'].map(value);
+      levels = active ? ['red', 'green', 'blue'].map(value) : [0, 0, 0];
+    } else {
+      positions = [inCamera ? cameraTilt : songTilt, songPan];
+      // A confirmed fist turns the light off. A missing hand keeps the song color.
+      levels = !active ? [0, 0, 0] : fingerCount === null ? songColor : FINGER_COLORS[fingerCount];
+    }
+
+    const deviceReady = mode === 'manual' || (webSourceReady && !motionArming && motors === webMotionWanted());
+    if (serial.connected && active && deviceReady && now - controlFrameAt >= 65) {
+      controlFrameAt = now;
+      // CONTROL is atomic: RGB first, then tilt (GPIO 4) and pan (GPIO 5).
+      transmit(manualFrame(levels, 1, positions, boardRanges), true);
+    }
+    const fresh = serial.connected && telemetry && now - telemetryTime < 500;
+    const pwm = fresh && telemetry.active ? telemetry : null;
+    const boardMotion = pwm && pwm.enabled && pwm.servos.every(pulse => pulse > 0);
+    const pose = model.draw(active && boardMotion ? pwm.servos : positions, levels);
+    $('previewSource').textContent = boardMotion ? 'Board position command' : 'Preview';
+    const strength = playing ? Math.round(clamp(raw[0] / Math.max(22, detector.average * 1.05) * 50, 0, 100)) : 0;
+    $('beatLabel').textContent = playing ? `Beat ${strength}%` : mode === 'manual' ? 'Manual' : inCamera ? 'Camera' : 'Beat 0%';
     ['bassValue','midValue','trebleValue'].forEach((id,i)=>$(id).textContent=String(levels[i]).padStart(3,'0'));
-    $('previewSource').textContent=serial.connected?(fresh?'Connected':'Waiting…'):'Preview';
-    $('beatLabel').textContent=mode==='camera'?(playing?'Music + arm':'Arm'):mode==='manual'?'Manual':`Beat ${output.strength}%`;
-    const color=`rgb(${levels.join(',')})`, intensity=Math.max(...levels)/255;
-    $('colorSwatch').style.backgroundColor=color;
-    $('colorHex').textContent='#'+levels.map(n=>n.toString(16).padStart(2,'0')).join('').toUpperCase();
-    $('colorRGB').textContent=`RGB ${levels.join(' / ')}`;
-    $('colorSource').textContent=serial.connected?(fresh?'ESP32 OUTPUT COLOR':'OUTPUT UNAVAILABLE'):'CALCULATED COLOR';
-    const previewOnly=mode==='camera'&&!cameraFollowing&&vision.fresh(now)&&vision.mapper.center;
-    const previewServos=previewOnly?cameraTargets:serial.connected&&!fresh?simulated.servos:output.servos;
-    const pose=model.draw(previewServos,levels);
-    if(previewOnly)$('previewSource').textContent='Preview · motors off';
-    if (mode === 'camera' && cameraFollowing) {
-      const [tilt, pan] = cameraTargets;
-      const requested = `Target: pan ${pan} µs / tilt ${tilt} µs`;
-      const received = fresh && telemetry.enabled && telemetry.active && telemetry.servos.every(pulse => pulse > 0);
-      $('followStatus').textContent = !serial.connected ? `Preview · ${requested}`
-        : received ? `${requested} · Board PWM: pan ${telemetry.servos[1]} µs / tilt ${telemetry.servos[0]} µs`
-        : `${requested} · Waiting for board PWM`;
+    $('colorSwatch').style.backgroundColor = `rgb(${levels.join(',')})`;
+    $('colorHex').textContent = '#' + levels.map(n => n.toString(16).padStart(2, '0')).join('').toUpperCase();
+    $('colorRGB').textContent = `Target RGB ${levels.join(' / ')}`;
+    const reply = $('deviceOutput');
+    reply.hidden = !serial.connected || !active;
+    if (!reply.hidden) {
+      const status = motionArming ? 'Enabling ESP32 outputs…' : pwm
+        ? `Board PWM · RGB ${pwm.rgb.join(' / ')}${boardMotion ? ` · Pan ${pwm.servos[1]} µs / tilt ${pwm.servos[0]} µs` : ''}`
+        : 'Waiting for board output';
+      if (reply.textContent !== status) reply.textContent = status;
     }
     $('tiltAngle').textContent=`Tilt ${pose.tilt.toFixed(1)}°`;
     $('panAngle').textContent=`Pan ${pose.pan.toFixed(1)}°`;
@@ -451,7 +490,7 @@ function draw(now) {
   } catch (error) {
     if (lastFrameError !== error.message) console.error('Lamp Studio preview frame failed:', error);
     lastFrameError = error.message;
-    if (mode === 'camera' && (cameraFollowing || cameraArming)) haltCamera('Tracking error. Recenter to retry.');
+    if (mode === 'camera' && cameraFollowing) haltCamera('Tracking error. Recenter to retry.');
   }
   requestAnimationFrame(draw);
 }

@@ -13,12 +13,13 @@ export class ArmMapper{
  constructor(){this.reset();}
  reset(){this.center=null;this.filtered=null;}
  calibrate(observation){this.center={x:observation.x,y:observation.y};this.filtered=[1500,1500];}
- map(observation,{range=300,invertPan=false,invertTilt=false,maxRange=450}={}){
+ map(observation,{range=300,invertPan=false,invertTilt=false,maxRange=450,tiltOnly=false}={}){
   if(!this.center||!observation)return null;
   range=clamp(range,0,Math.min(900,maxRange));
-  const delta=[(observation.y-this.center.y)*(invertTilt?-1:1),(observation.x-this.center.x)*(invertPan?-1:1)];
-  const targets=delta.map(v=>1500+(Math.abs(v)<.025?0:clamp(v/.45,-1,1))*range);
-  const alpha=observation.confidence<.7?.16:.24;
+  const delta=[(observation.y-this.center.y)*(invertTilt?-1:1),tiltOnly?0:(observation.x-this.center.x)*(invertPan?-1:1)];
+  const reach=tiltOnly?.34:.45, deadband=tiltOnly?.018:.025;
+  const targets=delta.map(v=>1500+(Math.abs(v)<deadband?0:clamp(v/reach,-1,1))*range);
+  const alpha=observation.confidence<.7?.16:tiltOnly?.3:.24;
   this.filtered=targets.map((v,i)=>this.filtered[i]+alpha*(v-this.filtered[i]));
   return this.filtered.map(v=>Math.round(clamp(v,1500-range,1500+range)));
  }

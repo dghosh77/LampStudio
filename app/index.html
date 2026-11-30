@@ -27,16 +27,16 @@
  <div class="panel-top"><span class="eyebrow">Right arm</span></div>
  <div class="camera-view"><video id="cameraVideo" autoplay muted playsinline></video><canvas id="cameraOverlay" aria-label="Person bounding box and anatomical right-arm tracking overlay"></canvas></div>
  <p id="cameraStatus" role="status">Camera off</p>
- <div class="camera-actions"><button id="startCamera" class="button">Start camera</button><button id="stopCamera" class="button secondary">Stop camera</button><button id="calibrateArm" class="button secondary" disabled>Recenter</button><button id="followArm" class="button" disabled>Enable motors</button></div>
+ <div class="camera-actions"><button id="startCamera" class="button">Start camera</button><button id="stopCamera" class="button secondary">Stop camera</button><button id="calibrateArm" class="button secondary" disabled>Recenter</button><button id="followArm" class="button" disabled>Follow tilt</button></div>
  <p id="followStatus" role="status">Not following</p>
- <div class="camera-options"><label><input type="checkbox" id="fingerColors"> Finger colors</label><span id="fingerStatus" role="status"></span></div><p class="camera-help">1 Blue · 2 Purple · 3 Pink · 4 Green · 5 Orange · Fist off</p><div class="camera-options"><label><input type="checkbox" id="invertArmPan"> Reverse pan</label><label><input type="checkbox" id="invertArmTilt"> Reverse tilt</label></div>
- <p class="camera-help">Move your right hand sideways for pan. Raise or lower it to lean the upper arm sideways.</p>
+ <div class="camera-options"><label><input type="checkbox" id="fingerColors"> Finger colors</label><span id="fingerStatus" role="status"></span></div><p class="camera-help">1 Blue · 2 Purple · 3 Pink · 4 Green · 5 Orange · Fist off</p><div class="camera-options"><label><input type="checkbox" id="invertArmTilt"> Reverse tilt</label></div>
+ <p class="camera-help">Raise or lower your right hand to lean the upper arm. The song controls the base sweep.</p>
  <p class="camera-help">Hold your arm at neutral and select Recenter to reset.</p>
 </section>
 <section class="panel output-panel">
  <div class="panel-top"><span class="eyebrow">Lamp</span><span class="mono muted" id="outputMode" hidden>LOCAL PREVIEW</span></div>
  <div class="model-panel"><canvas id="lampModel" tabindex="0" aria-label="3D lamp model. Drag or use arrow keys to orbit."></canvas><div class="model-toolbar"><span id="previewSource">SIMULATED OUTPUT</span><button id="resetView" class="text-button">Front view</button></div><div class="model-angles"><span id="tiltAngle">Tilt 0°</span><span id="panAngle">Pan 0°</span></div><p class="model-note">Drag to rotate.</p></div>
- <div class="color-readout"><div id="colorSwatch" class="color-swatch" aria-label="Calculated output color"></div><div><span class="eyebrow" id="colorSource" hidden>CALCULATED COLOR</span><strong id="colorHex">#000000</strong><span id="colorRGB">RGB 0 / 0 / 0</span></div></div><div class="spectrum-header"><span class="eyebrow"></span><span class="mono" id="beatLabel">AWAITING AUDIO</span></div><canvas id="spectrum" aria-label="Live audio frequency spectrum"></canvas>
+ <div class="color-readout"><div id="colorSwatch" class="color-swatch" aria-label="Calculated output color"></div><div><span class="eyebrow" id="colorSource" hidden>CALCULATED COLOR</span><strong id="colorHex">#000000</strong><span id="colorRGB">Target RGB 0 / 0 / 0</span><span id="deviceOutput" hidden></span></div></div><div class="spectrum-header"><span class="eyebrow"></span><span class="mono" id="beatLabel">AWAITING AUDIO</span></div><canvas id="spectrum" aria-label="Live audio frequency spectrum"></canvas>
  <div class="bands"><div><span>RED</span><strong id="bassValue">000</strong></div><div><span>GREEN</span><strong id="midValue">000</strong></div><div><span>BLUE</span><strong id="trebleValue">000</strong></div></div>
 </section>
 <section class="panel controls">
