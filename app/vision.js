@@ -1,4 +1,4 @@
-import {countFingers,FingerHold} from './fingers.js';
+import {countFingers,FingerHold,FINGER_COLORS,FINGER_NAMES} from './fingers.js';
 import {armObservation,ArmMapper,RIGHT_ARM} from './arm-mapping.js';
 export class ArmVision{
  constructor({video,canvas,status,onLoss}){
@@ -17,7 +17,7 @@ export class ArmVision{
    });
    if(generation!==this.generation)return;
    this.status('Allow camera access.');
-   const stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:'user',width:{ideal:640},height:{ideal:480}}});
+   const stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:'user',width:{ideal:480},height:{ideal:360},frameRate:{ideal:20,max:24}}});
    if(generation!==this.generation){stream.getTracks().forEach(t=>t.stop());return;}
    this.stream=stream;this.video.srcObject=stream;await this.video.play();
    this.worker.onmessage=({data})=>{
@@ -28,7 +28,7 @@ export class ArmVision{
     this.timestamp=data.timestamp;
     this.fingerHold.update(countFingers(data.hands||[]),data.timestamp);
     this.draw(data.poses);
-    if(this.fingersEnabled)this.drawHand(data.handPoints||[]);
+    if(this.fingersEnabled)this.drawHand(data.handPoints||[],this.fingerHold.get(data.timestamp));
     this.status(this.observation?`Tracking ${Math.round(this.observation.confidence*100)}% confidence`:data.poses.length>1?'One person at a time.':'Keep your right arm in view.');
    };
    this.worker.onerror=()=>{this.status('Tracking stopped: worker error.');this.onLoss();this.stop();};
@@ -51,10 +51,13 @@ export class ArmVision{
   this.observation=null;this.fingerHold.reset();this.mapper.reset();this.timestamp=0;this.busy=false;
   this.canvas.getContext('2d').clearRect(0,0,this.canvas.width,this.canvas.height);
  }
- drawHand(hands){
+ drawHand(hands,fingerCount){
   if(hands.length!==1)return;const ctx=this.canvas.getContext('2d'),w=this.canvas.width,h=this.canvas.height;
-  ctx.strokeStyle='#fff';ctx.lineWidth=2;
-  const p=hands[0];for(const chain of [[0,1,2,3,4],[0,5,6,7,8],[5,9,10,11,12],[9,13,14,15,16],[13,17,18,19,20],[17,0]]){ctx.beginPath();chain.forEach((j,i)=>i?ctx.lineTo((1-p[j].x)*w,p[j].y*h):ctx.moveTo((1-p[j].x)*w,p[j].y*h));ctx.stroke();}
+  const p=hands[0],color=FINGER_COLORS[fingerCount??0],hex='#'+color.map(v=>v.toString(16).padStart(2,'0')).join('');
+  ctx.lineCap='round';ctx.lineJoin='round';ctx.strokeStyle='#fff';ctx.lineWidth=Math.max(2,w/240);
+  for(const chain of [[0,1,2,3,4],[0,5,6,7,8],[5,9,10,11,12],[9,13,14,15,16],[13,17,18,19,20],[17,0]]){ctx.beginPath();chain.forEach((j,i)=>i?ctx.lineTo((1-p[j].x)*w,p[j].y*h):ctx.moveTo((1-p[j].x)*w,p[j].y*h));ctx.stroke();}
+  for(const i of [4,8,12,16,20]){ctx.beginPath();ctx.arc((1-p[i].x)*w,p[i].y*h,Math.max(5,w/100),0,Math.PI*2);ctx.fillStyle=hex;ctx.fill();ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.stroke();}
+  const anchor=p[0];ctx.font=`600 ${Math.max(13,w/34)}px system-ui`;ctx.textAlign='center';ctx.textBaseline='bottom';ctx.lineWidth=4;ctx.strokeStyle='#111';ctx.strokeText(fingerCount===null?'Hand':`${fingerCount} · ${FINGER_NAMES[fingerCount]}`,(1-anchor.x)*w,anchor.y*h-12);ctx.fillStyle='#fff';ctx.fillText(fingerCount===null?'Hand':`${fingerCount} · ${FINGER_NAMES[fingerCount]}`,(1-anchor.x)*w,anchor.y*h-12);
  }
  draw(poses){
   const canvas=this.canvas,w=this.video.videoWidth,h=this.video.videoHeight;canvas.width=w;canvas.height=h;

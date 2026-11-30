@@ -1,10 +1,12 @@
 export const SERVICE='6e400001-b5a3-f393-e0a9-e50e24dcca9e';
 export const RX='6e400002-b5a3-f393-e0a9-e50e24dcca9e';
 export const TX='6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+export const DEVICE_NAME='Lamp Studio';
 // Stream adapter retains the USB transport's queue, handshake and STOP ordering.
 export async function requestBluetoothPort(api=globalThis.navigator?.bluetooth){
  if(!api)throw new Error('Bluetooth requires desktop Chrome or Edge with Web Bluetooth. USB is also available.');
- const device=await api.requestDevice({filters:[{services:[SERVICE]}]});
+ // Match the name initialized by firmware and still require its UART service.
+ const device=await api.requestDevice({filters:[{namePrefix:DEVICE_NAME,services:[SERVICE]}]});
  let receive,rx,tx,closed=false,listener;
  const port={
   async open(){

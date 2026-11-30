@@ -66,7 +66,7 @@ $('connect').onclick = async () => {
   if (serial.connected) { stopAll(); await serial.disconnect(); hardwareProfile=''; return; }
   boardRanges=null;model.limits=undefined;$('motionAmount').max=450;$('motionAmount').value=Math.min(450,value('motionAmount'));$('motionAmount').oninput();$('rangeNote').textContent='90° maximum';hardwareProfile='';connecting = true; $('transport').disabled=true; $('connect').disabled = true; $('connect').textContent = 'Connecting…';
   try { stopAll(); await serial.connect(); notify('Connected. Motor motion stays off until you enable it.'); }
-  catch (error) { if (error.name !== 'NotFoundError') notify(error.message); }
+  catch (error) { notify(error.name==='NotFoundError'?'Choose the Lamp Studio ESP32 in the Bluetooth device list.':error.message); }
   finally { connecting = false; $('connect').disabled = false; connectionUI(); }
 };
 function ensureAudio() {
@@ -304,6 +304,7 @@ function draw(now) {
     const fingerCount=fingerOverride?vision.fingerHold.get(now):null;
     const fingerRGB=FINGER_COLORS[fingerCount??0];
     $('fingerStatus').textContent=fingerOverride?(fingerCount===null?'Show one hand':`${fingerCount} · ${FINGER_NAMES[fingerCount]}`):'';
+    $('fingerStatus').style.setProperty('--finger-color',`rgb(${fingerRGB.join(',')})`);
     const vivid=playing?calmColor.step(musicColor(frequencies,context.sampleRate,analyser.fftSize,raw),now):[0,0,0];
     let beat = playing ? detector.update(raw[0], now, value('sensitivity')) : 0;
     if (beat) beatFlash = now;

@@ -18,7 +18,8 @@ export class ArmMapper{
   range=clamp(range,0,Math.min(900,maxRange));
   const delta=[(observation.y-this.center.y)*(invertTilt?-1:1),(observation.x-this.center.x)*(invertPan?-1:1)];
   const targets=delta.map(v=>1500+(Math.abs(v)<.025?0:clamp(v/.45,-1,1))*range);
-  this.filtered=targets.map((v,i)=>this.filtered[i]+.75*(v-this.filtered[i]));
+  const alpha=observation.confidence<.7?.16:.24;
+  this.filtered=targets.map((v,i)=>this.filtered[i]+alpha*(v-this.filtered[i]));
   return this.filtered.map(v=>Math.round(clamp(v,1500-range,1500+range)));
  }
 }
