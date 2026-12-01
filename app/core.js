@@ -121,6 +121,7 @@ export class MusicMotion {
     this.sectionEnergy = 0;
     this.tiltAccent = 0;
     this.tiltDirection = 1;
+    this.tiltSide = 0;
     this.beatsOnSide = 0;
     this.sideStarted = 0;
     this.tilt = 0;
@@ -161,14 +162,16 @@ export class MusicMotion {
     const panPhase = this.phase + 0.025 * tempoBias * Math.sin(2 * this.phase);
     const pan = panRange * Math.sin(panPhase);
     // Short beat accents sit above a smaller lean driven by the current section.
-    const pulseDuration = clamp(Math.max(hold / 1000, (period ?? 0.5) * 0.96), 0.18, 0.65);
+    const pulseDuration = clamp(Math.max(hold / 1000, (period ?? 0.5) * 1.08), 0.22, 0.72);
     const afterBeat = this.beatTime !== null;
     const release = afterBeat ? clamp(3 * (1 - (time - this.beatTime) / pulseDuration), 0, 1) : 0;
     const accent = this.tiltAccent * release;
     const lean = afterBeat ? 0.24 * (0.45 * energy + 0.55 * this.sectionEnergy) : 0;
     const travel = tiltRange.max - tiltRange.center;
-    const target = travel * this.tiltDirection * clamp(accent + lean, 0, 1);
-    this.tilt += (target - this.tilt) * (1 - Math.exp(-dt / 0.09));
+    // Pass through center on reversals instead of jumping between two targets.
+    this.tiltSide += clamp((afterBeat ? this.tiltDirection : 0) - this.tiltSide, -11 * dt, 11 * dt);
+    const target = travel * this.tiltSide * clamp(accent + lean, 0, 1);
+    this.tilt += (target - this.tilt) * (1 - Math.exp(-dt / 0.105));
     return {positions: [Math.round(tiltRange.center + this.tilt), Math.round(1500 + pan)], bpm};
   }
 }

@@ -1,10 +1,10 @@
 import {FINGER_COLORS,FINGER_NAMES} from './fingers.js?v=primary';
-import {ArmVision} from './vision.js?v=primary';
-import {cameraTiltDegrees, cameraTiltRange} from './arm-mapping.js?v=tilt135';
+import {ArmVision} from './vision.js?v=smooth-tilt';
+import {cameraTiltDegrees, cameraTiltRange} from './arm-mapping.js?v=smooth-tilt';
 import {requestBluetoothPort} from './bluetooth.js';
 import {Lamp3D} from './lamp3d.js?v=tilt135';
 import {loadTracks, saveTrack, deleteTrack} from './library.js';
-import {clamp, clock, bandLevels, MusicRgb, BeatDetector, estimateBeatGrid, manualFrame, MusicMotion} from './core.js?v=primary';
+import {clamp, clock, bandLevels, MusicRgb, BeatDetector, estimateBeatGrid, manualFrame, MusicMotion} from './core.js?v=smooth-tilt';
 import {LampSerial} from './serial.js';
 const $ = id => document.getElementById(id);
 const serial = new LampSerial({requestPort:()=> $('transport').value==='ble'?requestBluetoothPort():navigator.serial?.requestPort()||Promise.reject(new Error('Use Chrome or Edge for USB.')),addEventListener(){}});
@@ -348,7 +348,7 @@ function webOutputWanted() {
 }
 function musicTiltRange() {
   const tilt = cameraTiltRange(boardRanges);
-  const travel = Math.min(config().amount, tilt.center - tilt.min, tilt.max - tilt.center);
+  const travel = Math.min(260, tilt.center - tilt.min, tilt.max - tilt.center);
   return {...tilt, min: tilt.center - travel, max: tilt.center + travel};
 }
 function requestedMotionRange() {
@@ -484,6 +484,7 @@ $('invertArmTilt').onchange = () => haltCamera('Recenter to continue.');
 function draw(now) {
   try {
   if (now - lastFrame >= 40) {
+    const frameSeconds = Math.min((now - lastFrame) / 1000, 0.1);
     lastFrame = now;
     const inCamera = mode === 'camera';
     const tiltRange = inCamera ? cameraTiltRange(boardRanges) : mode === 'music' ? musicTiltRange() : null;
@@ -505,6 +506,7 @@ function draw(now) {
       if (!cameraCenterUntil && cameraFollowing && freshPose) {
         const cameraTarget = vision.targets({
           tiltRange,
+          dt: frameSeconds,
           invertTilt: $('invertArmTilt').checked,
           tiltOnly: true
         });
