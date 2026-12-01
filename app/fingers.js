@@ -1,5 +1,5 @@
-export const FINGER_COLORS=[[0,0,0],[0,110,255],[175,25,255],[255,0,145],[0,255,120],[255,125,0]];
-export const FINGER_NAMES=['Off','Blue','Purple','Pink','Green','Orange'];
+export const FINGER_COLORS=[[0,0,0],[0,0,255],[0,0,255],[255,0,0],[0,255,0],[255,0,0]];
+export const FINGER_NAMES=['Off','Blue','Blue','Red','Green','Red'];
 const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y,(a.z||0)-(b.z||0));
 function straight(a,b,c){const u=[a.x-b.x,a.y-b.y,(a.z||0)-(b.z||0)],v=[c.x-b.x,c.y-b.y,(c.z||0)-(b.z||0)];return u.reduce((s,n,i)=>s+n*v[i],0)/(Math.hypot(...u)*Math.hypot(...v)||1)<-.55;}
 export function countFingers(hands){

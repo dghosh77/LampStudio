@@ -1,10 +1,10 @@
-import {FINGER_COLORS,FINGER_NAMES} from './fingers.js';
-import {ArmVision} from './vision.js?v=manual-colors';
+import {FINGER_COLORS,FINGER_NAMES} from './fingers.js?v=primary';
+import {ArmVision} from './vision.js?v=primary';
 import {cameraTiltDegrees, cameraTiltRange} from './arm-mapping.js?v=tilt135';
 import {requestBluetoothPort} from './bluetooth.js';
 import {Lamp3D} from './lamp3d.js?v=tilt135';
 import {loadTracks, saveTrack, deleteTrack} from './library.js';
-import {clamp, clock, bandLevels, MusicRgb, BeatDetector, estimateBeatGrid, manualFrame, MusicMotion} from './core.js?v=music-rgb';
+import {clamp, clock, bandLevels, MusicRgb, BeatDetector, estimateBeatGrid, manualFrame, MusicMotion} from './core.js?v=primary';
 import {LampSerial} from './serial.js';
 const $ = id => document.getElementById(id);
 const serial = new LampSerial({requestPort:()=> $('transport').value==='ble'?requestBluetoothPort():navigator.serial?.requestPort()||Promise.reject(new Error('Use Chrome or Edge for USB.')),addEventListener(){}});
