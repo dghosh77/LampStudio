@@ -26,9 +26,13 @@ export class BeatDetector {
     return (++this.count - 1) % 4 + 1;
   }
 }
-export function manualFrame(rgb, brightness, positions, limits=null) {
+export function manualFrame(rgb, brightness, positions, limits=null, compact=false) {
   const colors = rgb.map(n => Math.round(clamp(n, 0, 255) * clamp(brightness, 0, 1)));
   const servos = positions.map((n,i) => Math.round(clamp(n, limits?.min[i]??1050, limits?.max[i]??1950)));
+  if (compact) {
+    const encode = (values, width) => values.map(n => n.toString(16).padStart(width, '0')).join('');
+    return `F1,${encode(colors, 2)}${encode(servos, 3)}`;
+  }
   return `CONTROL,${colors.join(',')},${servos.join(',')}`;
 }
 

@@ -1,4 +1,5 @@
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const FRAME_MAX_AGE_MS = 120;
 export class LampSerial extends EventTarget {
   constructor(serial = globalThis.navigator?.serial) {
     super(); this.api = serial; this.port = null; this.writer = null; this.reader = null;
@@ -91,7 +92,8 @@ export class LampSerial extends EventTarget {
       if (line === 'STOP') {
         this.queue.forEach(item => item.resolve(false)); this.queue = [];
       }
-      this.queue.push({line, frame, resolve, reject}); this.pump();
+      this.queue.push({line, frame, expires: frame ? performance.now() + FRAME_MAX_AGE_MS : Infinity, resolve, reject});
+      this.pump();
     });
   }
   async pump() {
@@ -100,6 +102,10 @@ export class LampSerial extends EventTarget {
     try {
       while (this.queue.length && this.writer && !this.closing) {
         const item = this.queue.shift();
+        if (performance.now() > item.expires) {
+          item.resolve(false);
+          continue;
+        }
         try { await this.writer.write(new TextEncoder().encode(item.line + '\n')); item.resolve(true); }
         catch (error) {
           item.reject(error); this.emit('error', error.message);

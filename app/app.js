@@ -4,8 +4,8 @@ import {cameraTiltDegrees, cameraTiltRange} from './arm-mapping.js?v=smooth-tilt
 import {requestBluetoothPort} from './bluetooth.js';
 import {Lamp3D} from './lamp3d.js?v=tilt135';
 import {loadTracks, saveTrack, deleteTrack} from './library.js';
-import {clamp, clock, bandLevels, MusicRgb, BeatDetector, estimateBeatGrid, manualFrame, MusicMotion} from './core.js?v=smooth-tilt';
-import {LampSerial} from './serial.js';
+import {clamp, clock, bandLevels, MusicRgb, BeatDetector, estimateBeatGrid, manualFrame, MusicMotion} from './core.js?v=ble-frame';
+import {LampSerial} from './serial.js?v=ble-frame';
 const $ = id => document.getElementById(id);
 const serial = new LampSerial({requestPort:()=> $('transport').value==='ble'?requestBluetoothPort():navigator.serial?.requestPort()||Promise.reject(new Error('Use Chrome or Edge for USB.')),addEventListener(){}});
 let cameraAutoCalibrate=false;
@@ -13,6 +13,7 @@ let cameraFollowing = false, cameraTilt = cameraTiltRange().center;
 let cameraCenterUntil = 0, cameraStartRequest = null;
 let motionArming = null, controlFrameAt = -Infinity, lastFrameError = '';
 let webSourceReady = false;
+let compactControlSupported = false;
 const vision=new ArmVision({video:$('cameraVideo'),canvas:$('cameraOverlay'),status:text=>$('cameraStatus').textContent=text,onLoss:()=>haltCamera('Tracking lost. Recenter.')});
 const model=new Lamp3D($('lampModel'));
 $('resetView').onclick=()=>model.reset();
@@ -54,9 +55,17 @@ function connectionUI() {
   if (connected) syncConfig();
   else setMotion(false, false);
 }
-serial.addEventListener('status', event => { connectionUI(); if (!serial.connected) { stopAll(false); notify(event.detail); } });
+serial.addEventListener('status', event => {
+  connectionUI();
+  if (!serial.connected) {
+    compactControlSupported = false;
+    stopAll(false);
+    notify(event.detail);
+  }
+});
 serial.addEventListener('error', event => notify(event.detail));
 serial.addEventListener('line', event => {
+  if (event.detail === 'CAP,CONTROL1') compactControlSupported = true;
   if(event.detail.startsWith('PROFILE,')){
     hardwareProfile=event.detail.split(',')[1];$('footerStatus').textContent=`ESP32-S3 / ${hardwareProfile}`;
   }
@@ -80,6 +89,7 @@ serial.addEventListener('line', event => {
 $('connect').onclick = async () => {
   if (connecting) return;
   if (serial.connected) { stopAll(); await serial.disconnect(); hardwareProfile=''; return; }
+  compactControlSupported = false;
   boardRanges=null;motionLimit=200;model.limits=undefined;$('motionAmount').max=200;$('motionAmount').value=200;$('motionAmount').oninput();$('rangeNote').textContent='';hardwareProfile='';connecting = true; $('transport').disabled=true; $('connect').disabled = true; $('connect').textContent = 'Connecting…';
   try {
     await serial.connect();
@@ -552,11 +562,12 @@ function draw(now) {
       max: [tiltRange.max, boardRanges?.max[1] ?? 1950]
     } : boardRanges ?? undefined;
     const deviceReady = mode === 'manual' ? !connecting : webSourceReady && !motionArming && appliedMotionRange === requestedMotionRange();
-    const frameGap = mode === 'music' && beat ? 45 : 65;
+    const compactControl = compactControlSupported && $('transport').value === 'ble';
+    const frameGap = compactControl ? 40 : mode === 'music' && beat ? 45 : 65;
     if (serial.connected && active && deviceReady && now - controlFrameAt >= frameGap) {
       controlFrameAt = now;
-      // CONTROL is atomic: RGB first, then tilt (GPIO 4) and pan (GPIO 5).
-      transmit(manualFrame(levels, 1, positions, limits), true);
+      // Use a single Bluetooth write when the ESP32 advertises compact frames.
+      transmit(manualFrame(levels, 1, positions, limits, compactControl), true);
     }
     const fresh = serial.connected && telemetry && now - telemetryTime < 500;
     const pwm = fresh && telemetry.active ? telemetry : null;
