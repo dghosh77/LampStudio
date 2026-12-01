@@ -1,5 +1,5 @@
 import {countFingers,FingerHold,FINGER_COLORS,FINGER_NAMES} from './fingers.js?v=primary';
-import {armObservation,ArmMapper,RIGHT_ARM} from './arm-mapping.js?v=smooth-tilt';
+import {armObservation,ArmMapper,RIGHT_ARM} from './arm-mapping.js?v=tilt135';
 export class ArmVision{
  constructor({video,canvas,status,onLoss}){
   Object.assign(this,{video,canvas,status,onLoss});this.fingerHold=new FingerHold();this.fingersEnabled=false;this.mapper=new ArmMapper();this.observation=null;this.timestamp=0;this.running=false;this.generation=0;this.busy=false;

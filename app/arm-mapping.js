@@ -29,13 +29,13 @@ export function armObservation(poses,aspect=4/3){
 }
 export class ArmMapper{
  constructor(){this.reset();}
- reset(){this.center=null;this.filtered=null;this.filteredTilt=null;this.tiltVelocity=0;}
- calibrate(observation){this.center={x:observation.x,y:observation.y,armAngle:observation.armAngle};this.filtered=[1500,1500];this.filteredTilt=null;this.tiltVelocity=0;}
+ reset(){this.center=null;this.filtered=null;this.filteredTilt=null;}
+ calibrate(observation){this.center={x:observation.x,y:observation.y,armAngle:observation.armAngle};this.filtered=[1500,1500];this.filteredTilt=null;}
  tiltAngle(observation,invert=false){
   if(!this.center||!Number.isFinite(observation?.armAngle)||!Number.isFinite(this.center.armAngle))return null;
   return (observation.armAngle-this.center.armAngle)*(invert?-1:1);
  }
- map(observation,{range=300,invertPan=false,invertTilt=false,maxRange=450,tiltOnly=false,tiltRange=cameraTiltRange(),dt=0.05}={}){
+ map(observation,{range=300,invertPan=false,invertTilt=false,maxRange=450,tiltOnly=false,tiltRange=cameraTiltRange()}={}){
   if(!this.center||!observation)return null;
   range=clamp(range,0,Math.min(900,maxRange));
   if(tiltOnly){
@@ -44,13 +44,9 @@ export class ArmMapper{
    const {min,max,center}=tiltRange;
    const delta=Math.abs(angle)<.6 ? 0 : angle*CAMERA_TILT_GAIN/TILT_DEGREES_PER_US;
    const target=clamp(center+delta,min,max);
+   const alpha=observation.confidence<.65 ? .3 : .48;
    const previous=clamp(this.filteredTilt??center,min,max);
-   const maxSpeed=observation.confidence<.65 ? 480 : 760;
-   const speed=clamp((target-previous)*7,-maxSpeed,maxSpeed);
-   this.tiltVelocity+=clamp(speed-this.tiltVelocity,-2400*dt,2400*dt);
-   const next=previous+this.tiltVelocity*dt;
-   this.filteredTilt=clamp(next,min,max);
-   if(this.filteredTilt!==next)this.tiltVelocity=0;
+   this.filteredTilt=previous+alpha*(target-previous);
    return [Math.round(this.filteredTilt),1500];
   }
   const delta=[(observation.y-this.center.y)*(invertTilt?-1:1),(observation.x-this.center.x)*(invertPan?-1:1)];
