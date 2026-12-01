@@ -4,7 +4,7 @@ import {cameraTiltDegrees, cameraTiltRange} from './arm-mapping.js?v=tilt135';
 import {requestBluetoothPort} from './bluetooth.js';
 import {Lamp3D} from './lamp3d.js?v=tilt135';
 import {loadTracks, saveTrack, deleteTrack} from './library.js';
-import {clamp, clock, bandLevels, musicColor, CalmColor, BeatDetector, estimateBeatGrid, manualFrame, MusicMotion} from './core.js?v=pan-tempo';
+import {clamp, clock, bandLevels, musicColor, CalmColor, BeatDetector, estimateBeatGrid, manualFrame, MusicMotion} from './core.js?v=live-tilt';
 import {LampSerial} from './serial.js';
 const $ = id => document.getElementById(id);
 const serial = new LampSerial({requestPort:()=> $('transport').value==='ble'?requestBluetoothPort():navigator.serial?.requestPort()||Promise.reject(new Error('Use Chrome or Edge for USB.')),addEventListener(){}});
@@ -526,7 +526,7 @@ function draw(now) {
     if (!active && mode !== 'manual' && (webSourceReady || motionArming || motors)) stopWebMotion();
     const settings = config();
     const songMotion = playing
-      ? musicMotion.step(audio.currentTime, beat, raw[0], settings.amount, settings.hold, tracks[current].beatGrid)
+      ? musicMotion.step(audio.currentTime, beat, raw, settings.amount, settings.hold, tracks[current].beatGrid)
       : {positions: [1500, 1500], bpm: null};
     const [songTilt, songPan] = songMotion.positions;
     let positions;

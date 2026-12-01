@@ -82,16 +82,21 @@ export class MusicMotion {
     this.beatTime = null;
     this.beatPeriod = null;
     this.phase = 0;
-    this.tiltEnergy = 0;
+    this.sectionEnergy = 0;
+    this.tiltAccent = 0;
     this.tiltDirection = 1;
+    this.tilt = 0;
   }
-  step(time, onset, bass, range, hold, grid) {
+  step(time, onset, bands, range, hold, grid) {
     if (this.time === null || time < this.time || time - this.time > 0.5) {
       this.reset();
       this.time = time;
     }
     const dt = time - this.time;
     this.time = time;
+    const [bass, mid, treble] = bands;
+    const energy = Math.sqrt(clamp((0.72 * bass + 0.23 * mid + 0.05 * treble - 14) / 150, 0, 1));
+    this.sectionEnergy += (energy - this.sectionEnergy) * (1 - Math.exp(-dt / 0.65));
     if (onset) {
       const gap = this.beatTime === null ? 0 : time - this.beatTime;
       if (gap >= 0.28 && gap <= 1.15) {
@@ -99,7 +104,7 @@ export class MusicMotion {
       }
       this.beatTime = time;
       this.tiltDirection = onset % 2 ? 1 : -1;
-      this.tiltEnergy = clamp(bass / 140, 0.6, 1);
+      this.tiltAccent = clamp(energy + 0.45 * (energy - this.sectionEnergy), 0, 1);
     }
     const period = grid ? 60 / grid.bpm : this.beatPeriod;
     const bpm = period ? 60 / period : null;
@@ -110,10 +115,15 @@ export class MusicMotion {
     const tempoBias = clamp(((bpm ?? 150) - 150) / 50, -1, 1);
     const panPhase = this.phase + 0.025 * tempoBias * Math.sin(2 * this.phase);
     const pan = range * Math.sin(panPhase);
-    const pulseDuration = clamp(hold / 1000, 0.1, (period ?? 0.5) * 0.8);
-    const release = this.beatTime === null ? 0 : clamp(2 * (1 - (time - this.beatTime) / pulseDuration), 0, 1);
-    const tilt = range * this.tiltDirection * this.tiltEnergy * release;
-    return {positions: [Math.round(1500 + tilt), Math.round(1500 + pan)], bpm};
+    // Short beat accents sit above a smaller lean driven by the current section.
+    const pulseDuration = clamp(Math.max(hold / 1000, (period ?? 0.5) * 0.85), 0.18, 0.6);
+    const afterBeat = this.beatTime !== null;
+    const release = afterBeat ? clamp(2 * (1 - (time - this.beatTime) / pulseDuration), 0, 1) : 0;
+    const accent = this.tiltAccent * release * Math.min(1, energy * 2.5);
+    const lean = afterBeat ? 0.22 * (0.8 * energy + 0.2 * this.sectionEnergy) : 0;
+    const target = range * this.tiltDirection * clamp(accent + lean, 0, 1);
+    this.tilt += (target - this.tilt) * (1 - Math.exp(-dt / 0.09));
+    return {positions: [Math.round(1500 + this.tilt), Math.round(1500 + pan)], bpm};
   }
 }
 
