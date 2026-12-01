@@ -56,7 +56,7 @@ export function estimateBeatGrid(samples, sampleRate) {
   const score = lag => correlation(lag) + 0.5 * correlation(2 * lag) + 0.2 * correlation(3 * lag);
   let bestLag = 0;
   let best = 0;
-  for (let lag = Math.round(60 * rate / 190); lag <= Math.round(60 * rate / 65); lag++) {
+  for (let lag = Math.round(60 * rate / 200); lag <= Math.round(60 * rate / 65); lag++) {
     const weight = score(lag);
     if (weight > best) { best = weight; bestLag = lag; }
   }
@@ -102,14 +102,18 @@ export class MusicMotion {
       this.tiltEnergy = clamp(bass / 140, 0.6, 1);
     }
     const period = grid ? 60 / grid.bpm : this.beatPeriod;
+    const bpm = period ? 60 / period : null;
     // The playhead keeps the sweep locked to the track through pauses and seeking.
     if (grid) this.phase = (time - grid.offset) * 2 * Math.PI / (8 * period);
     else if (period) this.phase = (this.phase + dt * 2 * Math.PI / (8 * period)) % (2 * Math.PI);
-    const pan = range * Math.sin(this.phase);
+    // Vary the speed at the center by up to 5% while preserving the beat and endpoints.
+    const tempoBias = clamp(((bpm ?? 150) - 150) / 50, -1, 1);
+    const panPhase = this.phase + 0.025 * tempoBias * Math.sin(2 * this.phase);
+    const pan = range * Math.sin(panPhase);
     const pulseDuration = clamp(hold / 1000, 0.1, (period ?? 0.5) * 0.8);
     const release = this.beatTime === null ? 0 : clamp(2 * (1 - (time - this.beatTime) / pulseDuration), 0, 1);
     const tilt = range * this.tiltDirection * this.tiltEnergy * release;
-    return {positions: [Math.round(1500 + tilt), Math.round(1500 + pan)], bpm: period ? 60 / period : null};
+    return {positions: [Math.round(1500 + tilt), Math.round(1500 + pan)], bpm};
   }
 }
 
