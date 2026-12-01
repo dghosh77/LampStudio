@@ -4,7 +4,7 @@ import {cameraTiltDegrees, cameraTiltRange} from './arm-mapping.js?v=tilt135';
 import {requestBluetoothPort} from './bluetooth.js';
 import {Lamp3D} from './lamp3d.js?v=tilt135';
 import {loadTracks, saveTrack, deleteTrack} from './library.js';
-import {clamp, clock, bandLevels, musicColor, CalmColor, BeatDetector, estimateBeatGrid, manualFrame, MusicMotion} from './core.js?v=two-sided-tilt';
+import {clamp, clock, bandLevels, MusicRgb, BeatDetector, estimateBeatGrid, manualFrame, MusicMotion} from './core.js?v=music-rgb';
 import {LampSerial} from './serial.js';
 const $ = id => document.getElementById(id);
 const serial = new LampSerial({requestPort:()=> $('transport').value==='ble'?requestBluetoothPort():navigator.serial?.requestPort()||Promise.reject(new Error('Use Chrome or Edge for USB.')),addEventListener(){}});
@@ -25,7 +25,7 @@ let manualColor = null;
 let busyLoading = false, loadVersion = 0, noticeTimer, lastFrame = 0;
 let wave = new Float32Array(220), levels = [0, 0, 0];
 const detector = new BeatDetector();
-const calmColor=new CalmColor();
+const musicRgb = new MusicRgb();
 const musicMotion = new MusicMotion();
 let boardRanges=null, motionLimit=200;
 let appliedMotionRange = 0;
@@ -197,7 +197,7 @@ for (const button of manualButtons) {
 }
 function resetMusic() {
   detector.reset();
-  calmColor.reset();
+  musicRgb.reset();
   musicMotion.reset();
 }
 function pauseAudio() {
@@ -522,7 +522,7 @@ function draw(now) {
     const beatGap = grid ? clamp(0.68 * 60000 / grid.bpm, 180, 420) : 280;
     const beatLevel = Math.round(0.85 * raw[0] + 0.15 * raw[1]);
     const beat = playing ? detector.update(beatLevel, audio.currentTime * 1000, config().sensitivity, beatGap) : 0;
-    const songColor = playing ? calmColor.step(musicColor(frequencies, context.sampleRate, analyser.fftSize, raw), now) : [0, 0, 0];
+    const songColor = playing ? musicRgb.step(raw, now, Boolean(beat)) : [0, 0, 0];
     const fingerEnabled = fingerColorsWanted();
     const fingerCount = fingerEnabled ? vision.fingerHold.get(now) : null;
     $('fingerStatus').textContent = fingerEnabled

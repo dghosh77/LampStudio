@@ -32,6 +32,36 @@ export function manualFrame(rgb, brightness, positions, limits=null) {
   return `CONTROL,${colors.join(',')},${servos.join(',')}`;
 }
 
+export class MusicRgb {
+  constructor() { this.reset(); }
+  reset() {
+    this.peaks = [100, 68, 38];
+    this.levels = [0, 0, 0];
+    this.lastTime = null;
+  }
+  step(bands, now, beat) {
+    const dt = this.lastTime === null ? 0.05 : clamp((now - this.lastTime) / 1000, 0, 0.1);
+    this.lastTime = now;
+    const floors = [12, 8, 5];
+    const references = [100, 68, 38];
+    const decay = Math.exp(-dt / 4);
+    const normalized = bands.map((value, i) => {
+      this.peaks[i] = Math.max(references[i], value, this.peaks[i] * decay);
+      return clamp((value - floors[i]) / (0.82 * this.peaks[i] - floors[i]), 0, 1);
+    });
+    const strongest = Math.max(0.01, ...normalized);
+    return normalized.map((level, i) => {
+      // Bass, mids, and treble feed red, green, and blue respectively.
+      const target = 255 * level * Math.sqrt(level / strongest);
+      const rise = target > this.levels[i];
+      const attack = beat ? 0.055 : 0.12;
+      this.levels[i] += (target - this.levels[i]) * (1 - Math.exp(-dt / (rise ? attack : 0.36)));
+      if (level === 1 && (beat || this.levels[i] >= 250)) this.levels[i] = 255;
+      return Math.round(this.levels[i]);
+    });
+  }
+}
+
 export function estimateBeatGrid(samples, sampleRate) {
   const hop = Math.max(1, Math.round(sampleRate / 100));
   const rate = sampleRate / hop;
