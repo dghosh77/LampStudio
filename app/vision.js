@@ -1,4 +1,4 @@
-import {countFingers,FingerHold,FINGER_COLORS,FINGER_NAMES} from './fingers.js?v=primary';
+import {countFingers,FingerHold,FINGER_COLORS,FINGER_NAMES} from './fingers.js';
 import {armObservation,ArmMapper,RIGHT_ARM} from './arm-mapping.js?v=tilt135';
 export class ArmVision{
  constructor({video,canvas,status,onLoss}){
