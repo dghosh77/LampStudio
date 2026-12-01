@@ -1,5 +1,5 @@
 import {FINGER_COLORS,FINGER_NAMES} from './fingers.js';
-import {ArmVision} from './vision.js?v=tilt135';
+import {ArmVision} from './vision.js?v=manual-colors';
 import {cameraTiltDegrees, cameraTiltRange} from './arm-mapping.js?v=tilt135';
 import {requestBluetoothPort} from './bluetooth.js';
 import {Lamp3D} from './lamp3d.js?v=tilt135';
@@ -19,6 +19,9 @@ $('resetView').onclick=()=>model.reset();
 const audio = new Audio(); audio.preload = 'metadata';
 let context, analyser, volumeNode, frequencies;
 let current = 0, mode = 'music', motors = false, stopped = true, connecting = false;
+const manualColors = {red: [255, 0, 0], blue: [0, 0, 255], green: [0, 255, 0]};
+const manualButtons = [...document.querySelectorAll('[data-manual-color]')];
+let manualColor = null;
 let busyLoading = false, loadVersion = 0, noticeTimer, lastFrame = 0;
 let wave = new Float32Array(220), levels = [0, 0, 0];
 const detector = new BeatDetector();
@@ -173,10 +176,24 @@ function stopAll(send = true) {
   $('followArm').textContent = 'Follow tilt';
   $('followStatus').textContent = 'Motors off';
   stopped = true;
+  selectManualColor(null);
   audio.pause();
   resetMusic();
   stopWebMotion(send);
   updatePlayback();
+}
+function selectManualColor(color) {
+  manualColor = color;
+  for (const button of manualButtons) {
+    button.setAttribute('aria-pressed', String(button.dataset.manualColor === color));
+  }
+  if (color !== null) {
+    stopped = false;
+    controlFrameAt = -Infinity;
+  }
+}
+for (const button of manualButtons) {
+  button.onclick = () => selectManualColor(button.dataset.manualColor);
 }
 function resetMusic() {
   detector.reset();
@@ -292,7 +309,6 @@ function setMode(next) {
   }
   $('musicMode').setAttribute('aria-pressed', String(mode === 'music')); $('manualMode').setAttribute('aria-pressed', String(mode === 'manual'));
   $('musicControls').hidden = true; $('manualLights').hidden = mode !== 'manual'; $('positions').hidden = true;
-  if (mode === 'manual') { stopped = false; notify('Manual mode sets color. Choose Music sync for beat-driven motion.'); }
 }
 $('fingerColors').onchange=()=>{
   vision.fingersEnabled = $('fingerColors').checked;
@@ -307,7 +323,7 @@ $('motionAmount').oninput = () => {
   for (const [i,id] of ['servo1', 'servo2'].entries()) { $(id).min = Math.max(1500 - amount,boardRanges?.min[i]??1050); $(id).max = Math.min(1500 + amount,boardRanges?.max[i]??1950); $(id).value = clamp(value(id), 1500 - amount, 1500 + amount); $(id + 'Out').textContent = `${value(id)} µs`; }
 };
 for (const id of ['brightness', 'sensitivity']) $(id).oninput = () => { $(id + 'Out').textContent = `${value(id)}%`; syncConfig(); if (mode === 'manual') stopped = false; };
-for (const id of ['servo1', 'servo2', 'red', 'green', 'blue']) $(id).oninput = () => { if ($(id + 'Out')) $(id + 'Out').textContent = `${value(id)} µs`; if (mode === 'manual') stopped = false; };
+for (const id of ['servo1', 'servo2']) $(id).oninput = () => { $(id + 'Out').textContent = `${value(id)} µs`; };
 $('center').onclick = () => { for (const id of ['servo1', 'servo2']) { $(id).value = 1500; $(id + 'Out').textContent = '1500 µs'; } if (mode === 'manual') stopped = false; };
 for(const [id,unit] of [['holdTime','ms'],['slewRate','µs/s'],['beatGap','ms']]) $(id).oninput=()=>{$(id+'Out').textContent=`${value(id)} ${unit}`;syncConfig();};
 $('stop').onclick = () => { stopAll(); vision.stop();$('cameraStatus').textContent='Camera off'; notify('All outputs stopped. Servo holding torque is released.'); };
@@ -506,7 +522,7 @@ function draw(now) {
     $('fingerStatus').textContent = fingerEnabled
       ? (fingerCount === null ? 'Show one hand' : `${fingerCount} · ${FINGER_NAMES[fingerCount]}`) : '';
 
-    const active = mode === 'manual' ? !stopped : webOutputWanted();
+    const active = mode === 'manual' ? !stopped && manualColor !== null : webOutputWanted();
     if (!active && mode !== 'manual' && (webSourceReady || motionArming || motors)) stopWebMotion();
     const settings = config();
     const songMotion = playing
@@ -515,8 +531,8 @@ function draw(now) {
     const [songTilt, songPan] = songMotion.positions;
     let positions;
     if (mode === 'manual') {
-      positions = ['servo1', 'servo2'].map(value);
-      levels = active ? ['red', 'green', 'blue'].map(value) : [0, 0, 0];
+      positions = [1500, 1500];
+      levels = active ? manualColors[manualColor] : [0, 0, 0];
     } else {
       positions = [inCamera ? clamp(cameraTilt, tiltRange.min, tiltRange.max) : songTilt, songPan];
       // A confirmed fist turns the light off. A missing hand keeps the song color.
@@ -527,7 +543,7 @@ function draw(now) {
       min: [tiltRange.min, boardRanges?.min[1] ?? 1050],
       max: [tiltRange.max, boardRanges?.max[1] ?? 1950]
     } : boardRanges ?? undefined;
-    const deviceReady = mode === 'manual' || (webSourceReady && !motionArming && appliedMotionRange === requestedMotionRange());
+    const deviceReady = mode === 'manual' ? !connecting : webSourceReady && !motionArming && appliedMotionRange === requestedMotionRange();
     if (serial.connected && active && deviceReady && now - controlFrameAt >= 65) {
       controlFrameAt = now;
       // CONTROL is atomic: RGB first, then tilt (GPIO 4) and pan (GPIO 5).
