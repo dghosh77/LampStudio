@@ -4,7 +4,7 @@ import {cameraTiltDegrees, cameraTiltRange} from './arm-mapping.js?v=tilt135';
 import {requestBluetoothPort} from './bluetooth.js';
 import {Lamp3D} from './lamp3d.js?v=tilt135';
 import {loadTracks, saveTrack, deleteTrack} from './library.js';
-import {clamp, clock, bandLevels, musicColor, CalmColor, BeatDetector, estimateBeatGrid, manualFrame, MusicMotion} from './core.js?v=live-tilt';
+import {clamp, clock, bandLevels, musicColor, CalmColor, BeatDetector, estimateBeatGrid, manualFrame, MusicMotion} from './core.js?v=two-sided-tilt';
 import {LampSerial} from './serial.js';
 const $ = id => document.getElementById(id);
 const serial = new LampSerial({requestPort:()=> $('transport').value==='ble'?requestBluetoothPort():navigator.serial?.requestPort()||Promise.reject(new Error('Use Chrome or Edge for USB.')),addEventListener(){}});
@@ -346,12 +346,15 @@ function fingerColorsWanted() {
 function webOutputWanted() {
   return webMotionWanted() || fingerColorsWanted();
 }
+function musicTiltRange() {
+  const tilt = cameraTiltRange(boardRanges);
+  const travel = Math.min(config().amount, tilt.center - tilt.min, tilt.max - tilt.center);
+  return {...tilt, min: tilt.center - travel, max: tilt.center + travel};
+}
 function requestedMotionRange() {
   if (!webMotionWanted()) return 0;
-  const tilt = cameraTiltRange(boardRanges);
-  return mode === 'camera'
-    ? Math.max(50, config().amount, 1500 - tilt.min, tilt.max - 1500)
-    : Math.max(50, config().amount);
+  const tilt = mode === 'camera' ? cameraTiltRange(boardRanges) : musicTiltRange();
+  return Math.max(50, config().amount, 1500 - tilt.min, tilt.max - 1500);
 }
 function stopWebMotion(send = true) {
   motionArming?.abort();
@@ -483,7 +486,7 @@ function draw(now) {
   if (now - lastFrame >= 40) {
     lastFrame = now;
     const inCamera = mode === 'camera';
-    const tiltRange = inCamera ? cameraTiltRange(boardRanges) : null;
+    const tiltRange = inCamera ? cameraTiltRange(boardRanges) : mode === 'music' ? musicTiltRange() : null;
     const playing = !audio.paused && !stopped;
     if (inCamera) {
       const freshPose = vision.fresh(now);
@@ -515,7 +518,10 @@ function draw(now) {
 
     if (playing) analyser.getFloatFrequencyData(frequencies);
     const raw = playing ? bandLevels(frequencies, context.sampleRate, analyser.fftSize) : [0, 0, 0];
-    const beat = playing ? detector.update(raw[0], now, config().sensitivity) : 0;
+    const grid = tracks[current].beatGrid;
+    const beatGap = grid ? clamp(0.68 * 60000 / grid.bpm, 180, 420) : 280;
+    const beatLevel = Math.round(0.85 * raw[0] + 0.15 * raw[1]);
+    const beat = playing ? detector.update(beatLevel, audio.currentTime * 1000, config().sensitivity, beatGap) : 0;
     const songColor = playing ? calmColor.step(musicColor(frequencies, context.sampleRate, analyser.fftSize, raw), now) : [0, 0, 0];
     const fingerEnabled = fingerColorsWanted();
     const fingerCount = fingerEnabled ? vision.fingerHold.get(now) : null;
@@ -525,9 +531,9 @@ function draw(now) {
     const active = mode === 'manual' ? !stopped && manualColor !== null : webOutputWanted();
     if (!active && mode !== 'manual' && (webSourceReady || motionArming || motors)) stopWebMotion();
     const settings = config();
-    const songMotion = playing
-      ? musicMotion.step(audio.currentTime, beat, raw, settings.amount, settings.hold, tracks[current].beatGrid)
-      : {positions: [1500, 1500], bpm: null};
+    const songMotion = playing && tiltRange
+      ? musicMotion.step(audio.currentTime, beat, raw, settings.amount, settings.hold, grid, tiltRange)
+      : {positions: [tiltRange?.center ?? 1500, 1500], bpm: null};
     const [songTilt, songPan] = songMotion.positions;
     let positions;
     if (mode === 'manual') {
@@ -539,12 +545,13 @@ function draw(now) {
       levels = !active ? [0, 0, 0] : fingerCount === null ? songColor : FINGER_COLORS[fingerCount];
     }
 
-    const limits = inCamera ? {
+    const limits = tiltRange ? {
       min: [tiltRange.min, boardRanges?.min[1] ?? 1050],
       max: [tiltRange.max, boardRanges?.max[1] ?? 1950]
     } : boardRanges ?? undefined;
     const deviceReady = mode === 'manual' ? !connecting : webSourceReady && !motionArming && appliedMotionRange === requestedMotionRange();
-    if (serial.connected && active && deviceReady && now - controlFrameAt >= 65) {
+    const frameGap = mode === 'music' && beat ? 45 : 65;
+    if (serial.connected && active && deviceReady && now - controlFrameAt >= frameGap) {
       controlFrameAt = now;
       // CONTROL is atomic: RGB first, then tilt (GPIO 4) and pan (GPIO 5).
       transmit(manualFrame(levels, 1, positions, limits), true);
@@ -555,7 +562,7 @@ function draw(now) {
     const displayedPositions = active && boardMotion ? pwm.servos : positions;
     const pose = model.draw(displayedPositions, levels, {limits, tiltRange});
     $('previewSource').textContent = boardMotion ? 'Board position command' : 'Preview';
-    const strength = playing ? Math.round(clamp(raw[0] / Math.max(22, detector.average * 1.05) * 50, 0, 100)) : 0;
+    const strength = playing ? Math.round(clamp(beatLevel / Math.max(22, detector.average * 1.05) * 50, 0, 100)) : 0;
     $('beatLabel').textContent = songMotion.bpm ? `${Math.round(songMotion.bpm)} BPM · Beat ${strength}%`
       : playing ? 'Finding tempo…' : mode === 'manual' ? 'Manual' : inCamera ? 'Camera' : 'Beat 0%';
     ['bassValue','midValue','trebleValue'].forEach((id,i)=>$(id).textContent=String(levels[i]).padStart(3,'0'));

@@ -16,9 +16,9 @@ export function bandLevels(db, sampleRate, fftSize, brightness = 1) {
 export class BeatDetector {
   constructor() { this.reset(); }
   reset() { this.average = 0; this.last = -1000; this.count = 0; this.previous = 0; }
-  update(level, now, sensitivity = 50) {
+  update(level, now, sensitivity = 50, minimumGapMs = 280) {
     const threshold = 1.2 - clamp(sensitivity, 0, 100) / 100 * .3;
-    const hit = level > Math.max(22, this.average * threshold) && level > this.previous + Math.max(2,this.average*.025) && now - this.last > 280;
+    const hit = level > Math.max(22, this.average * threshold) && level > this.previous + Math.max(2,this.average*.025) && now - this.last > minimumGapMs;
     this.average = this.average * .96 + level * .04;
     this.previous = level;
     if (!hit) return 0;
@@ -85,9 +85,11 @@ export class MusicMotion {
     this.sectionEnergy = 0;
     this.tiltAccent = 0;
     this.tiltDirection = 1;
+    this.beatsOnSide = 0;
+    this.sideStarted = 0;
     this.tilt = 0;
   }
-  step(time, onset, bands, range, hold, grid) {
+  step(time, onset, bands, panRange, hold, grid, tiltRange) {
     if (this.time === null || time < this.time || time - this.time > 0.5) {
       this.reset();
       this.time = time;
@@ -103,7 +105,14 @@ export class MusicMotion {
         this.beatPeriod = this.beatPeriod === null ? gap : this.beatPeriod + (gap - this.beatPeriod) * 0.22;
       }
       this.beatTime = time;
-      this.tiltDirection = onset % 2 ? 1 : -1;
+      // Two beats per side give the loaded servo time to cross its center.
+      if (!this.beatsOnSide) this.sideStarted = time;
+      if (this.beatsOnSide >= 2 && time - this.sideStarted >= 0.52) {
+        this.tiltDirection *= -1;
+        this.beatsOnSide = 0;
+        this.sideStarted = time;
+      }
+      this.beatsOnSide++;
       this.tiltAccent = clamp(energy + 0.45 * (energy - this.sectionEnergy), 0, 1);
     }
     const period = grid ? 60 / grid.bpm : this.beatPeriod;
@@ -114,16 +123,17 @@ export class MusicMotion {
     // Vary the speed at the center by up to 5% while preserving the beat and endpoints.
     const tempoBias = clamp(((bpm ?? 150) - 150) / 50, -1, 1);
     const panPhase = this.phase + 0.025 * tempoBias * Math.sin(2 * this.phase);
-    const pan = range * Math.sin(panPhase);
+    const pan = panRange * Math.sin(panPhase);
     // Short beat accents sit above a smaller lean driven by the current section.
-    const pulseDuration = clamp(Math.max(hold / 1000, (period ?? 0.5) * 0.85), 0.18, 0.6);
+    const pulseDuration = clamp(Math.max(hold / 1000, (period ?? 0.5) * 0.96), 0.18, 0.65);
     const afterBeat = this.beatTime !== null;
-    const release = afterBeat ? clamp(2 * (1 - (time - this.beatTime) / pulseDuration), 0, 1) : 0;
-    const accent = this.tiltAccent * release * Math.min(1, energy * 2.5);
-    const lean = afterBeat ? 0.22 * (0.8 * energy + 0.2 * this.sectionEnergy) : 0;
-    const target = range * this.tiltDirection * clamp(accent + lean, 0, 1);
+    const release = afterBeat ? clamp(3 * (1 - (time - this.beatTime) / pulseDuration), 0, 1) : 0;
+    const accent = this.tiltAccent * release;
+    const lean = afterBeat ? 0.24 * (0.45 * energy + 0.55 * this.sectionEnergy) : 0;
+    const travel = tiltRange.max - tiltRange.center;
+    const target = travel * this.tiltDirection * clamp(accent + lean, 0, 1);
     this.tilt += (target - this.tilt) * (1 - Math.exp(-dt / 0.09));
-    return {positions: [Math.round(1500 + this.tilt), Math.round(1500 + pan)], bpm};
+    return {positions: [Math.round(tiltRange.center + this.tilt), Math.round(1500 + pan)], bpm};
   }
 }
 
