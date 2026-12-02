@@ -1,4 +1,4 @@
-import {countFingers,FingerHold,FINGER_COLORS,FINGER_NAMES} from './fingers.js?v=red-sync';
+import {countFingers,FingerHold,FINGER_COLORS,FINGER_NAMES} from './fingers.js?v=finger-extension';
 import {armObservation,ArmMapper,RIGHT_ARM} from './arm-mapping.js?v=tilt135';
 export class ArmVision{
  constructor({video,canvas,status,onLoss}){
@@ -7,7 +7,7 @@ export class ArmVision{
  async start(){
   await this.stop();const generation=++this.generation;this.status('Loading camera…');
   try{
-   this.worker=new Worker(new URL('./pose-worker.js',import.meta.url));
+   this.worker=new Worker(new URL('./pose-worker.js?v=finger-extension',import.meta.url));
    await new Promise((resolve,reject)=>{
     const timer=setTimeout(()=>reject(new Error('Pose model load timed out')),30000);
     this.cancelLoading=()=>{clearTimeout(timer);reject(new DOMException('Camera start cancelled','AbortError'));};
@@ -28,7 +28,7 @@ export class ArmVision{
     // Keep the last usable angle through brief occlusions, but disarm on sustained loss.
     if(observation){this.observation=observation;this.timestamp=data.timestamp;}
     else if(data.poses.length>1){this.observation=null;this.timestamp=0;}
-    this.fingerHold.update(countFingers(data.hands||[]),data.timestamp);
+    this.fingerHold.update(countFingers(data.handWorldPoints),data.timestamp);
     this.draw(data.poses);
     if(this.fingersEnabled)this.drawHand(data.handPoints||[],this.fingerHold.get(data.timestamp));
     this.status(observation?`Tracking ${Math.round(observation.confidence*100)}% confidence`:data.poses.length>1?'One person at a time.':'Keep your right arm in view.');

@@ -10,7 +10,11 @@ onmessage=async({data})=>{
    postMessage({type:'ready'});
   }catch(error){postMessage({type:'error',message:error.message});}
  }else if(data.type==='frame'){
-  try{const result=detector.detectForVideo(data.bitmap,data.timestamp);const hand=data.fingers?handDetector.detectForVideo(data.bitmap,data.timestamp):null;postMessage({type:'pose',poses:result.landmarks,hands:hand?.landmarks||[],handPoints:hand?.landmarks||[],timestamp:data.timestamp});}
+  try {
+   const result = detector.detectForVideo(data.bitmap, data.timestamp);
+   const hand = data.fingers ? handDetector.detectForVideo(data.bitmap, data.timestamp) : null;
+   postMessage({type:'pose',poses:result.landmarks,handWorldPoints:hand?.worldLandmarks||[],handPoints:hand?.landmarks||[],timestamp:data.timestamp});
+  }
   catch(error){postMessage({type:'error',message:error.message});}
   finally{data.bitmap.close();}
  }
