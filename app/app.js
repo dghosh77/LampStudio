@@ -1,5 +1,5 @@
-import {FINGER_NAMES,fingerRed} from './fingers.js?v=finger-extension';
-import {ArmVision} from './vision.js?v=finger-extension';
+import {FINGER_NAMES,fingerRed} from './fingers.js?v=red-sync';
+import {ArmVision} from './vision.js?v=red-sync';
 import {cameraTiltDegrees, cameraTiltRange} from './arm-mapping.js?v=tilt135';
 import {requestBluetoothPort} from './bluetooth.js';
 import {Lamp3D} from './lamp3d.js?v=tilt135';
