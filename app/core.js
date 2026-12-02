@@ -17,6 +17,7 @@ export class BeatDetector {
   constructor() { this.reset(); }
   reset() { this.average = 0; this.last = -1000; this.count = 0; this.previous = 0; }
   update(level, now, sensitivity = 50, minimumGapMs = 280) {
+    if (now < this.last) this.reset();
     const threshold = 1.2 - clamp(sensitivity, 0, 100) / 100 * .3;
     const hit = level > Math.max(22, this.average * threshold) && level > this.previous + Math.max(2,this.average*.025) && now - this.last > minimumGapMs;
     this.average = this.average * .96 + level * .04;
@@ -32,34 +33,44 @@ export function manualFrame(rgb, brightness, positions, limits=null) {
   return `CONTROL,${colors.join(',')},${servos.join(',')}`;
 }
 
-export class MusicRgb {
+export function redFlashDuration(beatMs) {
+  return clamp(0.8 * beatMs - 120, 95, 480);
+}
+
+export class BeatRed {
   constructor() { this.reset(); }
   reset() {
-    this.peaks = [100, 68, 38];
-    this.levels = [0, 0, 0];
-    this.lastTime = null;
+    this.pulses = [];
+    this.lastPulse = -Infinity;
+    this.gridBeat = null;
+    this.lastTime = -Infinity;
   }
-  step(bands, now, beat) {
-    const dt = this.lastTime === null ? 0.05 : clamp((now - this.lastTime) / 1000, 0, 0.1);
-    this.lastTime = now;
-    const floors = [12, 8, 5];
-    const references = [100, 68, 38];
-    const decay = Math.exp(-dt / 4);
-    const normalized = bands.map((value, i) => {
-      this.peaks[i] = Math.max(references[i], value, this.peaks[i] * decay);
-      return clamp((value - floors[i]) / (0.82 * this.peaks[i] - floors[i]), 0, 1);
-    });
-    const strongest = Math.max(0.01, ...normalized);
-    return normalized.map((level, i) => {
-      // Bass, mids, and treble feed red, green, and blue respectively.
-      const target = 255 * level * Math.sqrt(level / strongest);
-      const rise = target > this.levels[i];
-      const attack = beat ? 0.055 : 0.12;
-      this.levels[i] += (target - this.levels[i]) * (1 - Math.exp(-dt / (rise ? attack : 0.36)));
-      if (level === 1 && (beat || this.levels[i] >= 250)) this.levels[i] = 255;
-      return Math.round(this.levels[i]);
-    });
+  update(timeMs, beat, peak, grid, bpm = null) {
+    if (timeMs < this.lastTime) this.reset();
+    this.lastTime = timeMs;
+    const period = 60000 / (grid?.bpm || bpm || 120);
+    const index = grid ? Math.floor((timeMs - grid.offset * 1000) / period) : null;
+    const nextGridBeat = this.gridBeat !== null && index !== this.gridBeat;
+    this.gridBeat = index;
+    this.pulses = this.pulses.filter(pulse => pulse.until >= timeMs - 1000);
+    const gap = timeMs - this.lastPulse;
+    if (peak < 15 || gap < period * 0.55) return;
+    // Use quieter sections' beat grid if no strong onset drives the flash.
+    if (!beat && !(nextGridBeat && gap >= period * 0.94)) return;
+    this.pulses.push({at: timeMs, until: timeMs + redFlashDuration(period)});
+    this.lastPulse = timeMs;
   }
+  levelAt(timeMs) {
+    return this.pulses.some(pulse => pulse.at <= timeMs && timeMs < pulse.until) ? 255 : 0;
+  }
+}
+
+export function limitServoFrame(previous, target) {
+  const maxStep = [25, 36];
+  return target.map((value, i) => {
+    const delta = value - previous[i];
+    return Math.abs(delta) < 3 ? previous[i] : previous[i] + clamp(delta, -maxStep[i], maxStep[i]);
+  });
 }
 
 export function estimateBeatGrid(samples, sampleRate) {

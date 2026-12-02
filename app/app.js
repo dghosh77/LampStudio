@@ -1,10 +1,10 @@
-import {FINGER_COLORS,FINGER_NAMES} from './fingers.js';
-import {ArmVision} from './vision.js?v=manual-colors';
+import {FINGER_NAMES,fingerRed} from './fingers.js?v=red-sync';
+import {ArmVision} from './vision.js?v=red-sync';
 import {cameraTiltDegrees, cameraTiltRange} from './arm-mapping.js?v=tilt135';
 import {requestBluetoothPort} from './bluetooth.js';
 import {Lamp3D} from './lamp3d.js?v=tilt135';
 import {loadTracks, saveTrack, deleteTrack} from './library.js';
-import {clamp, clock, bandLevels, MusicRgb, BeatDetector, estimateBeatGrid, manualFrame, MusicMotion} from './core.js?v=music-rgb';
+import {clamp, clock, bandLevels, BeatRed, BeatDetector, estimateBeatGrid, limitServoFrame, manualFrame, MusicMotion} from './core.js?v=red-sync';
 import {LampSerial} from './serial.js';
 const $ = id => document.getElementById(id);
 const serial = new LampSerial({requestPort:()=> $('transport').value==='ble'?requestBluetoothPort():navigator.serial?.requestPort()||Promise.reject(new Error('Use Chrome or Edge for USB.')),addEventListener(){}});
@@ -12,30 +12,44 @@ let cameraAutoCalibrate=false;
 let cameraFollowing = false, cameraTilt = cameraTiltRange().center;
 let cameraCenterUntil = 0, cameraStartRequest = null;
 let motionArming = null, controlFrameAt = -Infinity, lastFrameError = '';
+let wirePending = false, wirePositions = null, outputEpoch = 0;
+let lastFinger = null, fingerSince = 0;
 let webSourceReady = false;
 const vision=new ArmVision({video:$('cameraVideo'),canvas:$('cameraOverlay'),status:text=>$('cameraStatus').textContent=text,onLoss:()=>haltCamera('Tracking lost. Recenter.')});
 const model=new Lamp3D($('lampModel'));
 $('resetView').onclick=()=>model.reset();
 const audio = new Audio(); audio.preload = 'metadata';
-let context, analyser, volumeNode, frequencies;
+let context, analyser, volumeNode, speakerDelay, frequencies;
+let speakerLeadMs = 0;
 let current = 0, mode = 'music', motors = false, stopped = true, connecting = false;
-const manualColors = {red: [255, 0, 0], blue: [0, 0, 255], green: [0, 255, 0]};
+const manualColors = {red: [255, 0, 0]};
 const manualButtons = [...document.querySelectorAll('[data-manual-color]')];
 let manualColor = null;
 let busyLoading = false, loadVersion = 0, noticeTimer, lastFrame = 0;
 let wave = new Float32Array(220), levels = [0, 0, 0];
 const detector = new BeatDetector();
-const musicRgb = new MusicRgb();
+const beatRed = new BeatRed();
 const musicMotion = new MusicMotion();
 let boardRanges=null, motionLimit=200;
 let appliedMotionRange = 0;
 let telemetry = null, telemetryTime = 0, hardwareProfile='';
-const config = () => ({brightness:100,sensitivity:50,hold:280,slew:1000,gap:240,amount:motionLimit});
+const config = () => ({brightness:8,sensitivity:50,hold:280,slew:1000,gap:240,amount:motionLimit});
 function syncConfig(){const c=config();transmit(`CONFIG,${c.brightness},${c.sensitivity},${c.hold},${c.slew},${c.gap}`);}
 const tracks = [{name: 'Studio pulse', detail: 'An original 24-second loop / 100 BPM', duration: 24, builtin: true, url: null, wave: null, beatGrid: {bpm: 100, offset: 0}}];
 const value = id => Number($(id).value);
 function notify(message) { $('notice').textContent = message; $('notice').hidden = false; clearTimeout(noticeTimer); noticeTimer = setTimeout(() => $('notice').hidden = true, 6500); }
 function transmit(line, frame = false) { if (serial.connected) serial.send(line, frame).catch(error => notify(`Connection issue: ${error.message}`)); }
+function sendControl(now, rgb, target, limits) {
+  if (wirePending || now - controlFrameAt < 45) return;
+  controlFrameAt = now;
+  const epoch = outputEpoch;
+  const previous = wirePositions ?? (telemetry?.servos.every(pulse => pulse > 0) ? telemetry.servos : [1500,1500]);
+  const positions = motors ? limitServoFrame(previous, target) : target;
+  wirePending = true;
+  serial.send(manualFrame(rgb, 1, positions, limits), true).then(sent => {
+    if (sent && epoch === outputEpoch) wirePositions = positions;
+  }).catch(error => notify(`Connection issue: ${error.message}`)).finally(() => { wirePending = false; });
+}
 function setMotion(on, send = true) {
   motors = Boolean(on && serial.connected); $('motionToggle').setAttribute('aria-checked', String(motors));
   $('motionHelp').textContent = motors ? 'On · external 5 V' : serial.connected ? 'Off' : 'Connect to enable';
@@ -53,6 +67,7 @@ function connectionUI() {
   $('footerStatus').textContent = connected ? `ESP32-S3 / ${$('transport').value==='ble'?'Bluetooth LE':'USB'} / ${hardwareProfile||'profile unreported'}` : 'Disconnected';
   if (connected) syncConfig();
   else setMotion(false, false);
+  syncSpeakerDelay();
 }
 serial.addEventListener('status', event => { connectionUI(); if (!serial.connected) { stopAll(false); notify(event.detail); } });
 serial.addEventListener('error', event => notify(event.detail));
@@ -92,12 +107,30 @@ $('connect').onclick = async () => {
     else void syncWebOutput();
   }
 };
+function syncSpeakerDelay(flush = false) {
+  if (!context || !volumeNode) return;
+  if (!speakerDelay || flush) {
+    if (speakerDelay) {
+      volumeNode.disconnect(speakerDelay);
+      speakerDelay.disconnect();
+    }
+    speakerDelay = context.createDelay(0.5);
+    volumeNode.connect(speakerDelay);
+    speakerDelay.connect(context.destination);
+  }
+  const hardware = serial.connected && mode !== 'manual';
+  const outputMs = 1000 * ((context.baseLatency || 0) + (context.outputLatency || 0));
+  const added = hardware ? clamp(160 - outputMs, 0, 160) : 0;
+  speakerLeadMs = hardware ? added + outputMs : 0;
+  speakerDelay.delayTime.value = added / 1000;
+}
 function ensureAudio() {
   if (!context) {
     context = new AudioContext(); analyser = context.createAnalyser(); analyser.fftSize = 2048; analyser.smoothingTimeConstant = .65;
     frequencies = new Float32Array(analyser.frequencyBinCount);
     const source = context.createMediaElementSource(audio); volumeNode = context.createGain();
-    source.connect(analyser); analyser.connect(volumeNode); volumeNode.connect(context.destination);
+    source.connect(analyser); analyser.connect(volumeNode);
+    syncSpeakerDelay();
     volumeNode.gain.value = value('volume') / 100;
   }
   return context;
@@ -162,6 +195,7 @@ async function playAudio() {
     if (busyLoading) { notify('Preparing your track. Try play in a moment.'); return; }
     if (!audio.src) await selectTrack(current);
     await ensureAudio().resume();
+    syncSpeakerDelay();
     stopped = false; await audio.play();
     if (mode !== 'manual') void syncWebOutput();
     updatePlayback();
@@ -197,8 +231,9 @@ for (const button of manualButtons) {
 }
 function resetMusic() {
   detector.reset();
-  musicRgb.reset();
+  beatRed.reset();
   musicMotion.reset();
+  syncSpeakerDelay(true);
 }
 function pauseAudio() {
   audio.pause();
@@ -282,8 +317,12 @@ $('previous').onclick = () => selectTrack((current - 1 + tracks.length) % tracks
 $('next').onclick = () => selectTrack((current + 1) % tracks.length, !audio.paused);
 $('repeat').onclick = () => { audio.loop = !audio.loop; $('repeat').setAttribute('aria-pressed', String(audio.loop)); };
 audio.onended = () => {
-  if (current + 1 < tracks.length) selectTrack(current + 1, true);
-  else pauseAudio();
+  const version = loadVersion;
+  setTimeout(() => {
+    if (version !== loadVersion || !audio.ended) return;
+    if (current + 1 < tracks.length) selectTrack(current + 1, true);
+    else pauseAudio();
+  }, (speakerDelay?.delayTime.value ?? 0) * 1000);
 };
 audio.onpause = updatePlayback; audio.onplay = updatePlayback;
 audio.onerror = () => { stopAll(); notify('This audio file could not be played. Try a WAV or MP3 file.'); };
@@ -295,6 +334,7 @@ function setMode(next) {
   if (!keepSong) stopAll();
   else if (mode === 'camera') stopCameraMotion();
   if(mode==='camera'&&next!=='camera')vision.stop(); mode = next;
+  syncSpeakerDelay();
   if (serial.connected && mode === 'manual') transmit('SOURCE,WEB');
   else void syncWebOutput();
   $('cameraMode').setAttribute('aria-pressed',String(mode==='camera'));
@@ -362,6 +402,8 @@ function stopWebMotion(send = true) {
   webSourceReady = false;
   appliedMotionRange = 0;
   telemetry = null;
+  wirePositions = null;
+  outputEpoch++;
   setMotion(false, false);
   if (send) transmit('STOP');
 }
@@ -388,6 +430,8 @@ async function syncWebOutput() {
       arm.signal.throwIfAborted();
       appliedMotionRange = range;
       setMotion(enable, false);
+      wirePositions = null;
+      outputEpoch++;
       if (enable && cameraCenterUntil) cameraCenterUntil = Math.max(cameraCenterUntil, performance.now() + 1200);
     }
     controlFrameAt = -Infinity;
@@ -521,10 +565,14 @@ function draw(now) {
     const grid = tracks[current].beatGrid;
     const beatGap = grid ? clamp(0.68 * 60000 / grid.bpm, 180, 420) : 280;
     const beatLevel = Math.round(0.85 * raw[0] + 0.15 * raw[1]);
-    const beat = playing ? detector.update(beatLevel, audio.currentTime * 1000, config().sensitivity, beatGap) : 0;
-    const songColor = playing ? musicRgb.step(raw, now, Boolean(beat)) : [0, 0, 0];
+    const mediaMs = audio.currentTime * 1000;
+    const beat = playing ? detector.update(beatLevel, mediaMs, config().sensitivity, beatGap) : 0;
     const fingerEnabled = fingerColorsWanted();
     const fingerCount = fingerEnabled ? vision.fingerHold.get(now) : null;
+    if (fingerCount !== lastFinger) {
+      lastFinger = fingerCount;
+      fingerSince = now;
+    }
     $('fingerStatus').textContent = fingerEnabled
       ? (fingerCount === null ? 'Show one hand' : `${fingerCount} · ${FINGER_NAMES[fingerCount]}`) : '';
 
@@ -535,14 +583,19 @@ function draw(now) {
       ? musicMotion.step(audio.currentTime, beat, raw, settings.amount, settings.hold, grid, tiltRange)
       : {positions: [tiltRange?.center ?? 1500, 1500], bpm: null};
     const [songTilt, songPan] = songMotion.positions;
+    const lightLead = $('transport').value === 'ble' ? 40 : 15;
+    const lightTime = mediaMs - Math.max(0, speakerLeadMs - lightLead);
+    if (playing) beatRed.update(mediaMs, Boolean(beat), Math.max(...raw), grid, songMotion.bpm);
+    const songRed = playing ? beatRed.levelAt(lightTime) : 0;
     let positions;
     if (mode === 'manual') {
       positions = [1500, 1500];
       levels = active ? manualColors[manualColor] : [0, 0, 0];
     } else {
       positions = [inCamera ? clamp(cameraTilt, tiltRange.min, tiltRange.max) : songTilt, songPan];
-      // A confirmed fist turns the light off. A missing hand keeps the song color.
-      levels = !active ? [0, 0, 0] : fingerCount === null ? songColor : FINGER_COLORS[fingerCount];
+      // A missing hand falls back to the song. A confirmed fist turns red off.
+      const red = fingerCount === null ? songRed : fingerRed(fingerCount, now - fingerSince);
+      levels = [active ? red : 0, 0, 0];
     }
 
     const limits = tiltRange ? {
@@ -550,12 +603,7 @@ function draw(now) {
       max: [tiltRange.max, boardRanges?.max[1] ?? 1950]
     } : boardRanges ?? undefined;
     const deviceReady = mode === 'manual' ? !connecting : webSourceReady && !motionArming && appliedMotionRange === requestedMotionRange();
-    const frameGap = mode === 'music' && beat ? 45 : 65;
-    if (serial.connected && active && deviceReady && now - controlFrameAt >= frameGap) {
-      controlFrameAt = now;
-      // CONTROL is atomic: RGB first, then tilt (GPIO 4) and pan (GPIO 5).
-      transmit(manualFrame(levels, 1, positions, limits), true);
-    }
+    if (serial.connected && active && deviceReady) sendControl(now, levels, positions, limits);
     const fresh = serial.connected && telemetry && now - telemetryTime < 500;
     const pwm = fresh && telemetry.active ? telemetry : null;
     const boardMotion = pwm && pwm.enabled && pwm.servos.every(pulse => pulse > 0);
@@ -580,8 +628,9 @@ function draw(now) {
     const displayedTilt = inCamera ? cameraTiltDegrees(displayedPositions[0]) : pose.tilt;
     $('tiltAngle').textContent=`Tilt ${displayedTilt.toFixed(1)}°`;
     $('panAngle').textContent=`Pan ${pose.pan.toFixed(1)}°`;
-    $('elapsed').textContent = clock(audio.currentTime); if (Number.isFinite(audio.duration)) $('seek').value = String(audio.currentTime / audio.duration * 1000);
-    const {ctx, w, h} = canvasContext('waveform'), progress = Number.isFinite(audio.duration) ? audio.currentTime / audio.duration : 0;
+    const heardTime = Math.max(0, audio.currentTime - (playing ? speakerLeadMs / 1000 : 0));
+    $('elapsed').textContent = clock(heardTime); if (Number.isFinite(audio.duration)) $('seek').value = String(heardTime / audio.duration * 1000);
+    const {ctx, w, h} = canvasContext('waveform'), progress = Number.isFinite(audio.duration) ? heardTime / audio.duration : 0;
     const barWidth = w / wave.length;
     for (let i = 0; i < wave.length; i++) {
       const live = playing ? clamp(raw[Math.min(2,Math.floor(i/wave.length*3))]/255,0,1) : 0;
