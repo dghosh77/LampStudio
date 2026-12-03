@@ -4,7 +4,7 @@ import {cameraTiltDegrees, cameraTiltRange} from './arm-mapping.js?v=tilt135';
 import {requestBluetoothPort} from './bluetooth.js';
 import {Lamp3D} from './lamp3d.js?v=tilt135';
 import {loadTracks, saveTrack, deleteTrack} from './library.js';
-import {clamp, clock, bandLevels, BeatRed, BeatDetector, estimateBeatGrid, limitServoFrame, manualFrame, MusicMotion} from './core.js?v=red-sync';
+import {clamp, clock, bandLevels, BeatRed, BeatDetector, estimateBeatGrid, limitServoFrame, controlFrame, MusicMotion} from './core.js?v=music-camera';
 import {LampSerial} from './serial.js';
 const $ = id => document.getElementById(id);
 const serial = new LampSerial({requestPort:()=> $('transport').value==='ble'?requestBluetoothPort():navigator.serial?.requestPort()||Promise.reject(new Error('Use Chrome or Edge for USB.')),addEventListener(){}});
@@ -22,9 +22,6 @@ const audio = new Audio(); audio.preload = 'metadata';
 let context, analyser, volumeNode, speakerDelay, frequencies;
 let speakerLeadMs = 0;
 let current = 0, mode = 'music', motors = false, stopped = true, connecting = false;
-const manualColors = {red: [255, 0, 0]};
-const manualButtons = [...document.querySelectorAll('[data-manual-color]')];
-let manualColor = null;
 let busyLoading = false, loadVersion = 0, noticeTimer, lastFrame = 0;
 let wave = new Float32Array(220), levels = [0, 0, 0];
 const detector = new BeatDetector();
@@ -33,7 +30,7 @@ const musicMotion = new MusicMotion();
 let boardRanges=null, motionLimit=200;
 let appliedMotionRange = 0;
 let telemetry = null, telemetryTime = 0, hardwareProfile='';
-const config = () => ({brightness:8,sensitivity:50,hold:280,slew:1000,gap:240,amount:motionLimit});
+const config = () => ({brightness:2,sensitivity:50,hold:280,slew:1000,gap:240,amount:motionLimit});
 function syncConfig(){const c=config();transmit(`CONFIG,${c.brightness},${c.sensitivity},${c.hold},${c.slew},${c.gap}`);}
 const tracks = [{name: 'Studio pulse', detail: 'An original 24-second loop / 100 BPM', duration: 24, builtin: true, url: null, wave: null, beatGrid: {bpm: 100, offset: 0}}];
 const value = id => Number($(id).value);
@@ -46,7 +43,7 @@ function sendControl(now, rgb, target, limits) {
   const previous = wirePositions ?? (telemetry?.servos.every(pulse => pulse > 0) ? telemetry.servos : [1500,1500]);
   const positions = motors ? limitServoFrame(previous, target) : target;
   wirePending = true;
-  serial.send(manualFrame(rgb, 1, positions, limits), true).then(sent => {
+  serial.send(controlFrame(rgb, positions, limits), true).then(sent => {
     if (sent && epoch === outputEpoch) wirePositions = positions;
   }).catch(error => notify(`Connection issue: ${error.message}`)).finally(() => { wirePending = false; });
 }
@@ -103,8 +100,7 @@ $('connect').onclick = async () => {
   catch (error) { notify(error.name==='NotFoundError'?'Choose Lamp Studio ESP32 in the Bluetooth device list.':error.message); }
   finally {
     connecting = false; $('connect').disabled = false; connectionUI();
-    if (serial.connected && mode === 'manual') transmit('SOURCE,WEB');
-    else void syncWebOutput();
+    void syncWebOutput();
   }
 };
 function syncSpeakerDelay(flush = false) {
@@ -118,7 +114,7 @@ function syncSpeakerDelay(flush = false) {
     volumeNode.connect(speakerDelay);
     speakerDelay.connect(context.destination);
   }
-  const hardware = serial.connected && mode !== 'manual';
+  const hardware = serial.connected;
   const outputMs = 1000 * ((context.baseLatency || 0) + (context.outputLatency || 0));
   const added = hardware ? clamp(160 - outputMs, 0, 160) : 0;
   speakerLeadMs = hardware ? added + outputMs : 0;
@@ -176,7 +172,7 @@ async function decodeTrack(track) {
 async function selectTrack(index, autoplay = false) {
   const version = ++loadVersion; busyLoading = true;
   audio.pause();
-  if (mode !== 'manual') void syncWebOutput();
+  void syncWebOutput();
   resetMusic();
   current = clamp(index, 0, tracks.length - 1); const track = tracks[current];
   if (track.builtin && !track.url) { track.blob = demoWav(); track.url = URL.createObjectURL(track.blob); }
@@ -197,7 +193,7 @@ async function playAudio() {
     await ensureAudio().resume();
     syncSpeakerDelay();
     stopped = false; await audio.play();
-    if (mode !== 'manual') void syncWebOutput();
+    void syncWebOutput();
     updatePlayback();
   } catch (error) { stopped = true; notify(`Could not play this track: ${error.message}`); }
 }
@@ -210,24 +206,10 @@ function stopAll(send = true) {
   $('followArm').textContent = 'Follow tilt';
   $('followStatus').textContent = 'Motors off';
   stopped = true;
-  selectManualColor(null);
   audio.pause();
   resetMusic();
   stopWebMotion(send);
   updatePlayback();
-}
-function selectManualColor(color) {
-  manualColor = color;
-  for (const button of manualButtons) {
-    button.setAttribute('aria-pressed', String(button.dataset.manualColor === color));
-  }
-  if (color !== null) {
-    stopped = false;
-    controlFrameAt = -Infinity;
-  }
-}
-for (const button of manualButtons) {
-  button.onclick = () => selectManualColor(button.dataset.manualColor);
 }
 function resetMusic() {
   detector.reset();
@@ -238,7 +220,7 @@ function resetMusic() {
 function pauseAudio() {
   audio.pause();
   resetMusic();
-  if (mode !== 'manual') void syncWebOutput();
+  void syncWebOutput();
   updatePlayback();
 }
 function updatePlayback() {
@@ -330,25 +312,23 @@ $('seek').oninput = () => { if (Number.isFinite(audio.duration)) { audio.current
 $('volume').oninput = () => { if (volumeNode) volumeNode.gain.value = value('volume') / 100; };
 function setMode(next) {
   if (mode === next) return;
-  const keepSong=(mode==='music'||mode==='camera')&&(next==='music'||next==='camera');
-  if (!keepSong) stopAll();
-  else if (mode === 'camera') stopCameraMotion();
-  if(mode==='camera'&&next!=='camera')vision.stop(); mode = next;
-  syncSpeakerDelay();
-  if (serial.connected && mode === 'manual') transmit('SOURCE,WEB');
-  else void syncWebOutput();
-  $('cameraMode').setAttribute('aria-pressed',String(mode==='camera'));
-  $('cameraPanel').hidden=mode!=='camera';document.querySelector('.player').hidden=false;document.querySelector('.workspace-grid').classList.toggle('camera-layout',mode==='camera');
-  $('motionToggle').disabled=!serial.connected||mode==='camera';
-  $('play').disabled=false;
-  for(const id of ['holdTime','beatGap']){$(id).hidden=mode==='camera';$(id).previousElementSibling.hidden=mode==='camera';}
-  if(mode==='camera'){
+  const leavingCamera = mode === 'camera';
+  mode = next;
+  if (leavingCamera) {
+    void vision.stop();
+    stopCameraMotion();
+  } else {
     cameraTilt = cameraTiltRange(boardRanges).center;
     $('followArm').textContent = 'Follow tilt';
     if (!vision.running) $('cameraStatus').textContent = 'Camera off';
+    void syncWebOutput();
   }
-  $('musicMode').setAttribute('aria-pressed', String(mode === 'music')); $('manualMode').setAttribute('aria-pressed', String(mode === 'manual'));
-  $('musicControls').hidden = true; $('manualLights').hidden = mode !== 'manual'; $('positions').hidden = true;
+  const inCamera = mode === 'camera';
+  $('cameraMode').setAttribute('aria-pressed', String(inCamera));
+  $('musicMode').setAttribute('aria-pressed', String(!inCamera));
+  $('cameraPanel').hidden = !inCamera;
+  document.querySelector('.workspace-grid').classList.toggle('camera-layout', inCamera);
+  $('motionToggle').disabled = !serial.connected || inCamera;
 }
 $('fingerColors').onchange=()=>{
   vision.fingersEnabled = $('fingerColors').checked;
@@ -356,15 +336,11 @@ $('fingerColors').onchange=()=>{
   void syncWebOutput();
 };
 $('cameraMode').onclick=()=>setMode('camera');
-$('musicMode').onclick = () => setMode('music'); $('manualMode').onclick = () => setMode('manual');
-$('motionToggle').onclick = () => { setMotion(!motors); if (mode === 'manual' && motors) stopped = false; if (motors) notify('Motion enabled. Use external motor power and keep the linkage clear.'); };
+$('musicMode').onclick = () => setMode('music');
+$('motionToggle').onclick = () => { setMotion(!motors); if (motors) notify('Motion enabled. Use external motor power and keep the linkage clear.'); };
 $('motionAmount').oninput = () => {
   const amount = value('motionAmount'); $('motionAmountOut').textContent = `±${amount/10}° (${amount/5}° total)`;
-  for (const [i,id] of ['servo1', 'servo2'].entries()) { $(id).min = Math.max(1500 - amount,boardRanges?.min[i]??1050); $(id).max = Math.min(1500 + amount,boardRanges?.max[i]??1950); $(id).value = clamp(value(id), 1500 - amount, 1500 + amount); $(id + 'Out').textContent = `${value(id)} µs`; }
 };
-for (const id of ['brightness', 'sensitivity']) $(id).oninput = () => { $(id + 'Out').textContent = `${value(id)}%`; syncConfig(); if (mode === 'manual') stopped = false; };
-for (const id of ['servo1', 'servo2']) $(id).oninput = () => { $(id + 'Out').textContent = `${value(id)} µs`; };
-$('center').onclick = () => { for (const id of ['servo1', 'servo2']) { $(id).value = 1500; $(id + 'Out').textContent = '1500 µs'; } if (mode === 'manual') stopped = false; };
 for(const [id,unit] of [['holdTime','ms'],['slewRate','µs/s'],['beatGap','ms']]) $(id).oninput=()=>{$(id+'Out').textContent=`${value(id)} ${unit}`;syncConfig();};
 $('stop').onclick = () => { stopAll(); vision.stop();$('cameraStatus').textContent='Camera off'; notify('All outputs stopped. Servo holding torque is released.'); };
 document.addEventListener('visibilitychange', () => { if (document.hidden) {stopAll();vision.stop();$('cameraStatus').textContent='Camera stopped while the tab was hidden.';} });
@@ -377,7 +353,7 @@ function canvasContext(id) {
   const ctx = canvas.getContext('2d'); ctx.clearRect(0, 0, w, h); return {ctx, w, h};
 }
 function webMotionWanted() {
-  return ((mode === 'music' || mode === 'camera') && !audio.paused && !stopped)
+  return (!audio.paused && !stopped)
     || (mode === 'camera' && (cameraFollowing || cameraCenterUntil > 0));
 }
 function fingerColorsWanted() {
@@ -408,7 +384,7 @@ function stopWebMotion(send = true) {
   if (send) transmit('STOP');
 }
 async function syncWebOutput() {
-  if (!serial.connected || connecting || mode === 'manual') return;
+  if (!serial.connected || connecting) return;
   if (!webOutputWanted()) {
     if (webSourceReady || motionArming || motors) stopWebMotion();
     return;
@@ -530,7 +506,7 @@ function draw(now) {
   if (now - lastFrame >= 40) {
     lastFrame = now;
     const inCamera = mode === 'camera';
-    const tiltRange = inCamera ? cameraTiltRange(boardRanges) : mode === 'music' ? musicTiltRange() : null;
+    const tiltRange = inCamera ? cameraTiltRange(boardRanges) : musicTiltRange();
     const playing = !audio.paused && !stopped;
     if (inCamera) {
       const freshPose = vision.fresh(now);
@@ -576,33 +552,27 @@ function draw(now) {
     $('fingerStatus').textContent = fingerEnabled
       ? (fingerCount === null ? 'Show one hand' : `${fingerCount} · ${FINGER_NAMES[fingerCount]}`) : '';
 
-    const active = mode === 'manual' ? !stopped && manualColor !== null : webOutputWanted();
-    if (!active && mode !== 'manual' && (webSourceReady || motionArming || motors)) stopWebMotion();
+    const active = webOutputWanted();
+    if (!active && (webSourceReady || motionArming || motors)) stopWebMotion();
     const settings = config();
-    const songMotion = playing && tiltRange
+    const songMotion = playing
       ? musicMotion.step(audio.currentTime, beat, raw, settings.amount, settings.hold, grid, tiltRange)
-      : {positions: [tiltRange?.center ?? 1500, 1500], bpm: null};
+      : {positions: [tiltRange.center, 1500], bpm: null};
     const [songTilt, songPan] = songMotion.positions;
     const lightLead = $('transport').value === 'ble' ? 40 : 15;
     const lightTime = mediaMs - Math.max(0, speakerLeadMs - lightLead);
     if (playing) beatRed.update(mediaMs, Boolean(beat), Math.max(...raw), grid, songMotion.bpm);
     const songRed = playing ? beatRed.levelAt(lightTime) : 0;
-    let positions;
-    if (mode === 'manual') {
-      positions = [1500, 1500];
-      levels = active ? manualColors[manualColor] : [0, 0, 0];
-    } else {
-      positions = [inCamera ? clamp(cameraTilt, tiltRange.min, tiltRange.max) : songTilt, songPan];
-      // A missing hand falls back to the song. A confirmed fist turns red off.
-      const red = fingerCount === null ? songRed : fingerRed(fingerCount, now - fingerSince);
-      levels = [active ? red : 0, 0, 0];
-    }
+    const positions = [inCamera ? clamp(cameraTilt, tiltRange.min, tiltRange.max) : songTilt, songPan];
+    // A missing hand falls back to the song. A confirmed fist turns red off.
+    const red = fingerCount === null ? songRed : fingerRed(fingerCount, now - fingerSince);
+    levels = [active ? red : 0, 0, 0];
 
-    const limits = tiltRange ? {
+    const limits = {
       min: [tiltRange.min, boardRanges?.min[1] ?? 1050],
       max: [tiltRange.max, boardRanges?.max[1] ?? 1950]
-    } : boardRanges ?? undefined;
-    const deviceReady = mode === 'manual' ? !connecting : webSourceReady && !motionArming && appliedMotionRange === requestedMotionRange();
+    };
+    const deviceReady = webSourceReady && !motionArming && appliedMotionRange === requestedMotionRange();
     if (serial.connected && active && deviceReady) sendControl(now, levels, positions, limits);
     const fresh = serial.connected && telemetry && now - telemetryTime < 500;
     const pwm = fresh && telemetry.active ? telemetry : null;
@@ -612,7 +582,7 @@ function draw(now) {
     $('previewSource').textContent = boardMotion ? 'Board position command' : 'Preview';
     const strength = playing ? Math.round(clamp(beatLevel / Math.max(22, detector.average * 1.05) * 50, 0, 100)) : 0;
     $('beatLabel').textContent = songMotion.bpm ? `${Math.round(songMotion.bpm)} BPM · Beat ${strength}%`
-      : playing ? 'Finding tempo…' : mode === 'manual' ? 'Manual' : inCamera ? 'Camera' : 'Beat 0%';
+      : playing ? 'Finding tempo…' : inCamera ? 'Camera' : 'Beat 0%';
     ['bassValue','midValue','trebleValue'].forEach((id,i)=>$(id).textContent=String(levels[i]).padStart(3,'0'));
     $('colorSwatch').style.backgroundColor = `rgb(${levels.join(',')})`;
     $('colorHex').textContent = '#' + levels.map(n => n.toString(16).padStart(2, '0')).join('').toUpperCase();

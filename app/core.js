@@ -27,8 +27,8 @@ export class BeatDetector {
     return (++this.count - 1) % 4 + 1;
   }
 }
-export function manualFrame(rgb, brightness, positions, limits=null) {
-  const colors = rgb.map(n => Math.round(clamp(n, 0, 255) * clamp(brightness, 0, 1)));
+export function controlFrame(rgb, positions, limits=null) {
+  const colors = rgb.map(n => Math.round(clamp(n, 0, 255)));
   const servos = positions.map((n,i) => Math.round(clamp(n, limits?.min[i]??1050, limits?.max[i]??1950)));
   return `CONTROL,${colors.join(',')},${servos.join(',')}`;
 }
