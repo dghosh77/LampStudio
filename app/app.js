@@ -4,7 +4,7 @@ import {cameraTiltDegrees, cameraTiltRange} from './arm-mapping.js?v=tilt135';
 import {requestBluetoothPort} from './bluetooth.js';
 import {Lamp3D} from './lamp3d.js?v=tilt135';
 import {loadTracks, saveTrack, deleteTrack} from './library.js';
-import {clamp, clock, bandLevels, BeatRed, BeatDetector, estimateBeatGrid, limitServoFrame, controlFrame, MusicMotion} from './core.js?v=music-camera';
+import {clamp, clock, bandLevels, BeatRed, BeatDetector, estimateBeatGrid, limitServoFrame, controlFrame, rainbowRgb, MusicMotion} from './core.js?v=lighting-modes';
 import {LampSerial} from './serial.js';
 const $ = id => document.getElementById(id);
 const serial = new LampSerial({requestPort:()=> $('transport').value==='ble'?requestBluetoothPort():navigator.serial?.requestPort()||Promise.reject(new Error('Use Chrome or Edge for USB.')),addEventListener(){}});
@@ -22,6 +22,7 @@ const audio = new Audio(); audio.preload = 'metadata';
 let context, analyser, volumeNode, speakerDelay, frequencies;
 let speakerLeadMs = 0;
 let current = 0, mode = 'music', motors = false, stopped = true, connecting = false;
+let rainbow = false;
 let busyLoading = false, loadVersion = 0, noticeTimer, lastFrame = 0;
 let wave = new Float32Array(220), levels = [0, 0, 0];
 const detector = new BeatDetector();
@@ -337,6 +338,13 @@ $('fingerColors').onchange=()=>{
 };
 $('cameraMode').onclick=()=>setMode('camera');
 $('musicMode').onclick = () => setMode('music');
+function selectLighting(useRainbow) {
+  rainbow = useRainbow;
+  $('redMode').setAttribute('aria-pressed', String(!rainbow));
+  $('rainbowMode').setAttribute('aria-pressed', String(rainbow));
+}
+$('redMode').onclick = () => selectLighting(false);
+$('rainbowMode').onclick = () => selectLighting(true);
 $('motionToggle').onclick = () => { setMotion(!motors); if (motors) notify('Motion enabled. Use external motor power and keep the linkage clear.'); };
 $('motionAmount').oninput = () => {
   const amount = value('motionAmount'); $('motionAmountOut').textContent = `±${amount/10}° (${amount/5}° total)`;
@@ -561,12 +569,14 @@ function draw(now) {
     const [songTilt, songPan] = songMotion.positions;
     const lightLead = $('transport').value === 'ble' ? 40 : 15;
     const lightTime = mediaMs - Math.max(0, speakerLeadMs - lightLead);
-    if (playing) beatRed.update(mediaMs, Boolean(beat), Math.max(...raw), grid, songMotion.bpm);
-    const songRed = playing ? beatRed.levelAt(lightTime) : 0;
+    const energy = Math.max(...raw);
+    if (playing) beatRed.update(mediaMs, Boolean(beat), energy, grid, songMotion.bpm);
+    const songFlash = playing ? beatRed.levelAt(lightTime) : 0;
+    const songLevel = rainbow ? Math.max(songFlash, clamp((energy - 12) * 8, 0, 185)) : songFlash;
     const positions = [inCamera ? clamp(cameraTilt, tiltRange.min, tiltRange.max) : songTilt, songPan];
-    // A missing hand falls back to the song. A confirmed fist turns red off.
-    const red = fingerCount === null ? songRed : fingerRed(fingerCount, now - fingerSince);
-    levels = [active ? red : 0, 0, 0];
+    // A missing hand falls back to the song. A confirmed fist turns the light off.
+    const level = !active ? 0 : fingerCount === null ? songLevel : fingerRed(fingerCount, now - fingerSince);
+    levels = rainbow ? rainbowRgb(playing ? lightTime : now - fingerSince, level) : [level, 0, 0];
 
     const limits = {
       min: [tiltRange.min, boardRanges?.min[1] ?? 1050],

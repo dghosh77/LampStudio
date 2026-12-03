@@ -33,6 +33,17 @@ export function controlFrame(rgb, positions, limits=null) {
   return `CONTROL,${colors.join(',')},${servos.join(',')}`;
 }
 
+const RAINBOW_STOPS = [[1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 1, 1], [0, 0, 1], [1, 0, 1]];
+const RAINBOW_CYCLE_MS = 9600;
+
+export function rainbowRgb(elapsedMs, level) {
+  const phase = (Math.max(0, elapsedMs) % RAINBOW_CYCLE_MS) / RAINBOW_CYCLE_MS * RAINBOW_STOPS.length;
+  const index = Math.floor(phase);
+  const mix = phase - index;
+  const next = RAINBOW_STOPS[(index + 1) % RAINBOW_STOPS.length];
+  return RAINBOW_STOPS[index].map((channel, i) => Math.round(level * (channel + (next[i] - channel) * mix)));
+}
+
 export function redFlashDuration(beatMs) {
   return clamp(0.8 * beatMs - 120, 95, 480);
 }

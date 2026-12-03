@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#111111"><title>Lamp Studio</title><link rel="stylesheet" href="styles.css?v=music-camera"></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#111111"><title>Lamp Studio</title><link rel="stylesheet" href="styles.css?v=lighting-modes"></head>
 <body>
 <div class="shell">
 <aside class="sidebar">
@@ -40,7 +40,10 @@
  <div class="bands"><div><span>RED</span><strong id="bassValue">000</strong></div><div><span>GREEN</span><strong id="midValue">000</strong></div><div><span>BLUE</span><strong id="trebleValue">000</strong></div></div>
 </section>
 <section class="panel controls">
- <div class="panel-top"><span class="eyebrow">Controls</span><div class="segmented" role="group" aria-label="Lamp control mode"><button id="musicMode" aria-pressed="true">Music sync</button><button id="cameraMode" aria-pressed="false">Camera</button></div></div>
+ <div class="panel-top"><span class="eyebrow">Controls</span><div class="mode-options">
+  <div class="segmented" role="group" aria-label="Motion mode"><button id="musicMode" type="button" aria-pressed="true">Music sync</button><button id="cameraMode" type="button" aria-pressed="false">Camera</button></div>
+  <div class="segmented" role="group" aria-label="Lighting mode"><button id="redMode" type="button" aria-pressed="true">Red</button><button id="rainbowMode" type="button" aria-pressed="false">Rainbow</button></div>
+ </div></div>
  <div class="control-grid">
  <div class="control-col motion-col" hidden><div class="motion-title"><div><span class="control-label">Motion</span><p class="control-help" id="motionHelp">Off / connect your lamp to enable</p></div><button id="motionToggle" class="toggle" role="switch" aria-checked="false" aria-label="Enable servo motion" disabled><span></span></button></div><div class="control-title"><label for="motionAmount">Range</label><output id="motionAmountOut">±30° (60° total)</output></div><input type="range" id="motionAmount" min="50" max="450" value="300" step="10"><p class="control-help" id="rangeNote">90° maximum</p><div class="control-title"><label for="holdTime">Beat hold</label><output id="holdTimeOut">300 ms</output></div><input id="holdTime" type="range" min="100" max="1000" value="300" step="20"><div class="control-title"><label for="slewRate">Speed</label><output id="slewRateOut">1000 µs/s</output></div><input id="slewRate" type="range" min="100" max="2000" value="1000" step="100"><div class="control-title"><label for="beatGap">Beat gap</label><output id="beatGapOut">280 ms</output></div><input id="beatGap" type="range" min="150" max="1000" value="280" step="10"></div></div>
  <div class="control-footer"><span id="controlNote" hidden>Audio preview works without a lamp. Connect over USB for physical output.</span><button id="stop" class="button stop-button">Stop all</button></div>
@@ -50,5 +53,5 @@
 <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
 </main></div>
 
-<script type="module" src="app.js?v=music-camera"></script>
+<script type="module" src="app.js?v=lighting-modes"></script>
 </body></html>

@@ -33,3 +33,5 @@ input[type=range]{height:6px;margin:18px 0}input[type=range]::-webkit-slider-thu
 
 /* Minimal labels, without empty helper spacing. */
 p.control-help:empty{display:none}.panel-top>.eyebrow:empty{display:none}.header-right{margin-left:auto}
+.mode-options{display:flex;flex-wrap:wrap;gap:8px 12px}
+.mode-options button{white-space:nowrap}
