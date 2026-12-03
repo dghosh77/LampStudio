@@ -4,7 +4,7 @@ import {cameraTiltDegrees, cameraTiltRange} from './arm-mapping.js?v=tilt135';
 import {requestBluetoothPort} from './bluetooth.js';
 import {Lamp3D} from './lamp3d.js?v=tilt135';
 import {loadTracks, saveTrack, deleteTrack} from './library.js';
-import {clamp, clock, bandLevels, BeatRed, BeatDetector, estimateBeatGrid, limitServoFrame, controlFrame, rainbowRgb, MusicMotion} from './core.js?v=lighting-modes';
+import {clamp, clock, bandLevels, BeatRed, BeatDetector, estimateBeatGrid, limitServoFrame, controlFrame, SongRainbow, MusicMotion} from './core.js?v=song-colors';
 import {LampSerial} from './serial.js';
 const $ = id => document.getElementById(id);
 const serial = new LampSerial({requestPort:()=> $('transport').value==='ble'?requestBluetoothPort():navigator.serial?.requestPort()||Promise.reject(new Error('Use Chrome or Edge for USB.')),addEventListener(){}});
@@ -27,6 +27,7 @@ let busyLoading = false, loadVersion = 0, noticeTimer, lastFrame = 0;
 let wave = new Float32Array(220), levels = [0, 0, 0];
 const detector = new BeatDetector();
 const beatRed = new BeatRed();
+const songRainbow = new SongRainbow();
 const musicMotion = new MusicMotion();
 let boardRanges=null, motionLimit=200;
 let appliedMotionRange = 0;
@@ -215,6 +216,7 @@ function stopAll(send = true) {
 function resetMusic() {
   detector.reset();
   beatRed.reset();
+  songRainbow.reset();
   musicMotion.reset();
   syncSpeakerDelay(true);
 }
@@ -572,11 +574,13 @@ function draw(now) {
     const energy = Math.max(...raw);
     if (playing) beatRed.update(mediaMs, Boolean(beat), energy, grid, songMotion.bpm);
     const songFlash = playing ? beatRed.levelAt(lightTime) : 0;
-    const songLevel = rainbow ? Math.max(songFlash, clamp((energy - 12) * 8, 0, 185)) : songFlash;
+    if (playing) songRainbow.update(now, raw, songFlash > 0);
     const positions = [inCamera ? clamp(cameraTilt, tiltRange.min, tiltRange.max) : songTilt, songPan];
     // A missing hand falls back to the song. A confirmed fist turns the light off.
-    const level = !active ? 0 : fingerCount === null ? songLevel : fingerRed(fingerCount, now - fingerSince);
-    levels = rainbow ? rainbowRgb(playing ? lightTime : now - fingerSince, level) : [level, 0, 0];
+    const gestureLevel = fingerCount === null ? undefined : fingerRed(fingerCount, now - fingerSince);
+    if (!active) levels = [0, 0, 0];
+    else if (rainbow) levels = songRainbow.rgb(gestureLevel);
+    else levels = [gestureLevel ?? songFlash, 0, 0];
 
     const limits = {
       min: [tiltRange.min, boardRanges?.min[1] ?? 1050],

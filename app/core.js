@@ -33,15 +33,53 @@ export function controlFrame(rgb, positions, limits=null) {
   return `CONTROL,${colors.join(',')},${servos.join(',')}`;
 }
 
-const RAINBOW_STOPS = [[1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 1, 1], [0, 0, 1], [1, 0, 1]];
-const RAINBOW_CYCLE_MS = 9600;
+function hueRgb(hueDegrees, level) {
+  const h = (hueDegrees % 360 + 360) % 360 / 60;
+  const v = level;
+  const x = v * (1 - Math.abs(h % 2 - 1));
+  return [[v,x,0],[x,v,0],[0,v,x],[0,x,v],[x,0,v],[v,0,x]][Math.floor(h)].map(Math.round);
+}
 
-export function rainbowRgb(elapsedMs, level) {
-  const phase = (Math.max(0, elapsedMs) % RAINBOW_CYCLE_MS) / RAINBOW_CYCLE_MS * RAINBOW_STOPS.length;
-  const index = Math.floor(phase);
-  const mix = phase - index;
-  const next = RAINBOW_STOPS[(index + 1) % RAINBOW_STOPS.length];
-  return RAINBOW_STOPS[index].map((channel, i) => Math.round(level * (channel + (next[i] - channel) * mix)));
+export class SongRainbow {
+  constructor() { this.reset(); }
+
+  reset() {
+    this.last = null;
+    this.energy = 0;
+    this.recentPeak = 85;
+    this.brightness = 0;
+    this.hue = 205;
+    this.tone = 0.5;
+    this.accent = 0;
+  }
+
+  update(now, [bass, mid, treble], onBeat) {
+    const dt = this.last === null ? 0.04 : clamp((now - this.last) / 1000, 0, 0.12);
+    this.last = now;
+    const approach = (value, target, seconds) => value + (target - value) * (1 - Math.exp(-dt / seconds));
+    const input = Math.max(bass, mid, treble);
+    this.energy = approach(this.energy, input, input > this.energy ? 0.26 : 0.68);
+    this.recentPeak = Math.max(85, this.energy, this.recentPeak * Math.exp(-dt / 12));
+    this.accent = approach(this.accent, Number(onBeat), onBeat ? 0.12 : 0.44);
+
+    if (input > 12) {
+      // Bass leans green/indigo, while a brighter mix leans blue/pink.
+      // The weights compensate for the smaller levels typical of upper bands.
+      const tone = (0.48 * mid + 1.85 * treble) / (0.72 * bass + 1.15 * mid + 1.85 * treble);
+      this.tone = approach(this.tone, tone, 0.55);
+      const relative = clamp((this.energy / this.recentPeak - 0.35) / 0.65, 0, 1);
+      const absolute = clamp((this.energy - 25) / 100, 0, 1);
+      const activity = clamp((0.55 * relative + 0.45 * absolute + 0.14 * this.accent - 0.16) / 0.8, 0, 1);
+      const calmHue = 138 + 90 * this.tone;
+      const strongHue = 270 + 76 * this.tone;
+      this.hue = approach(this.hue, calmHue + (strongHue - calmHue) * activity, 0.42);
+    }
+    this.brightness = Math.round(clamp((this.energy - 12) * (2.15 + 0.55 * this.accent), 0, 255));
+  }
+
+  rgb(level = this.brightness) {
+    return hueRgb(this.hue, level);
+  }
 }
 
 export function redFlashDuration(beatMs) {
@@ -228,10 +266,9 @@ export function musicColor(db, sampleRate, fftSize, bands) {
  if(!Number.isFinite(best))return [0,0,0];
  const energy=clamp((peak-55)/110,0,1);
  const pitch=clamp(Math.log2(frequency/150)/4,0,1);
- const h=(165+120*energy+45*pitch)/60;
+ const hue=165+120*energy+45*pitch;
  const v=Math.round(255*Math.min(1,Math.pow(peak/160,.45)));
- const x=Math.round(v*(1-Math.abs(h%2-1)));
- return [[v,x,0],[x,v,0],[0,v,x],[0,x,v],[x,0,v],[v,0,x]][Math.floor(h)];
+ return hueRgb(hue,v);
 }
 
 // Hold a phrase-level hue, then travel around the color wheel slowly.
@@ -254,7 +291,6 @@ export class CalmColor {
   const delta=((this.target-this.hue+540)%360)-180;
   this.hue=(this.hue+clamp(delta,-24*dt,24*dt)+360)%360;
   this.value+=(max-this.value)*(1-Math.exp(-dt/(max>this.value ? .65 : 1.2)));
-  const h=this.hue/60,v=this.value,x=v*(1-Math.abs(h%2-1));
-  return [[v,x,0],[x,v,0],[0,v,x],[0,x,v],[x,0,v],[v,0,x]][Math.floor(h)%6].map(Math.round);
+  return hueRgb(this.hue,this.value);
  }
 }
