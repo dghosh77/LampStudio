@@ -41,6 +41,19 @@ function hueRgb(hueDegrees, level) {
   return [[v,x,0],[x,v,0],[0,v,x],[0,x,v],[x,0,v],[v,0,x]][Math.floor(h)].map(Math.round);
 }
 
+// Interpolate from cool blues through green and yellow to orange, red, and pink.
+// Unwrapped degrees keep the transition through red on the intended path.
+const SONG_PALETTE = [[0, 233], [0.24, 198], [0.42, 152], [0.55, 100],
+  [0.65, 52], [0.75, 22], [0.83, 0], [0.94, -30], [1, -48]];
+
+function songHue(activity) {
+  const index = SONG_PALETTE.findIndex(([point]) => activity <= point);
+  if (index === 0) return SONG_PALETTE[0][1];
+  const [start, first] = SONG_PALETTE[index - 1];
+  const [end, next] = SONG_PALETTE[index];
+  return first + (next - first) * (activity - start) / (end - start);
+}
+
 export class SongRainbow {
   constructor() { this.reset(); }
 
@@ -49,12 +62,12 @@ export class SongRainbow {
     this.energy = 0;
     this.recentPeak = 85;
     this.brightness = 0;
-    this.hue = 205;
+    this.hue = 225;
     this.tone = 0.5;
     this.accent = 0;
   }
 
-  update(now, [bass, mid, treble], onBeat) {
+  update(now, [bass, mid, treble], onBeat, bpm = null) {
     const dt = this.last === null ? 0.04 : clamp((now - this.last) / 1000, 0, 0.12);
     this.last = now;
     const approach = (value, target, seconds) => value + (target - value) * (1 - Math.exp(-dt / seconds));
@@ -64,16 +77,16 @@ export class SongRainbow {
     this.accent = approach(this.accent, Number(onBeat), onBeat ? 0.12 : 0.44);
 
     if (input > 12) {
-      // Bass leans green/indigo, while a brighter mix leans blue/pink.
-      // The weights compensate for the smaller levels typical of upper bands.
+      // Compensate for the smaller levels typical of upper bands.
       const tone = (0.48 * mid + 1.85 * treble) / (0.72 * bass + 1.15 * mid + 1.85 * treble);
       this.tone = approach(this.tone, tone, 0.55);
       const relative = clamp((this.energy / this.recentPeak - 0.35) / 0.65, 0, 1);
       const absolute = clamp((this.energy - 25) / 100, 0, 1);
-      const activity = clamp((0.55 * relative + 0.45 * absolute + 0.14 * this.accent - 0.16) / 0.8, 0, 1);
-      const calmHue = 138 + 90 * this.tone;
-      const strongHue = 270 + 76 * this.tone;
-      this.hue = approach(this.hue, calmHue + (strongHue - calmHue) * activity, 0.42);
+      const pace = bpm ? clamp((bpm - 76) / 54, 0, 1) : 0.62;
+      const energy = (0.55 * relative + 0.45 * absolute + 0.14 * this.accent - 0.16) / 0.8;
+      const activity = clamp(energy * (0.43 + 0.62 * pace), 0, 1);
+      const toneOffset = (0.45 - this.tone) * (16 + 44 * activity);
+      this.hue = approach(this.hue, songHue(activity) + toneOffset, 0.65);
     }
     this.brightness = Math.round(clamp((this.energy - 12) * (2.15 + 0.55 * this.accent), 0, 255));
   }

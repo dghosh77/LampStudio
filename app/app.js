@@ -4,7 +4,8 @@ import {cameraTiltDegrees, cameraTiltRange} from './arm-mapping.js?v=tilt135';
 import {requestBluetoothPort} from './bluetooth.js';
 import {Lamp3D} from './lamp3d.js?v=tilt135';
 import {loadTracks, saveTrack, deleteTrack} from './library.js';
-import {clamp, clock, bandLevels, BeatRed, BeatDetector, estimateBeatGrid, limitServoFrame, controlFrame, SongRainbow, MusicMotion} from './core.js?v=dim-red-output';
+import {clamp, clock, bandLevels, BeatRed, BeatDetector, estimateBeatGrid, limitServoFrame, controlFrame, SongRainbow, MusicMotion} from './core.js?v=notes-and-palette';
+import {PitchTracker} from './pitch.js?v=notes-and-palette';
 import {LampSerial} from './serial.js';
 const $ = id => document.getElementById(id);
 const serial = new LampSerial({requestPort:()=> $('transport').value==='ble'?requestBluetoothPort():navigator.serial?.requestPort()||Promise.reject(new Error('Use Chrome or Edge for USB.')),addEventListener(){}});
@@ -19,7 +20,8 @@ const vision=new ArmVision({video:$('cameraVideo'),canvas:$('cameraOverlay'),sta
 const model=new Lamp3D($('lampModel'));
 $('resetView').onclick=()=>model.reset();
 const audio = new Audio(); audio.preload = 'metadata';
-let context, analyser, volumeNode, speakerDelay, frequencies;
+let context, analyser, volumeNode, speakerDelay, frequencies, pitchSamples;
+let nextPitchAt = 0;
 let speakerLeadMs = 0;
 let current = 0, mode = 'music', motors = false, stopped = true, connecting = false;
 let rainbow = false;
@@ -28,6 +30,7 @@ let wave = new Float32Array(220), levels = [0, 0, 0];
 const detector = new BeatDetector();
 const beatRed = new BeatRed();
 const songRainbow = new SongRainbow();
+const pitchTracker = new PitchTracker();
 const musicMotion = new MusicMotion();
 let boardRanges=null, motionLimit=200;
 let appliedMotionRange = 0;
@@ -124,6 +127,7 @@ function ensureAudio() {
   if (!context) {
     context = new AudioContext(); analyser = context.createAnalyser(); analyser.fftSize = 2048; analyser.smoothingTimeConstant = .65;
     frequencies = new Float32Array(analyser.frequencyBinCount);
+    pitchSamples = new Float32Array(analyser.fftSize);
     const source = context.createMediaElementSource(audio); volumeNode = context.createGain();
     source.connect(analyser); analyser.connect(volumeNode);
     syncSpeakerDelay();
@@ -215,6 +219,9 @@ function resetMusic() {
   detector.reset();
   beatRed.reset();
   songRainbow.reset();
+  pitchTracker.reset();
+  nextPitchAt = 0;
+  $('pitchNote').textContent = '—';
   musicMotion.reset();
   syncSpeakerDelay(true);
 }
@@ -547,7 +554,15 @@ function draw(now) {
       }
     }
 
-    if (playing) analyser.getFloatFrequencyData(frequencies);
+    if (playing) {
+      analyser.getFloatFrequencyData(frequencies);
+      if (now >= nextPitchAt) {
+        nextPitchAt = now + 100;
+        analyser.getFloatTimeDomainData(pitchSamples);
+        const note = pitchTracker.update(now, pitchSamples, context.sampleRate, frequencies) ?? '—';
+        if ($('pitchNote').textContent !== note) $('pitchNote').textContent = note;
+      }
+    }
     const raw = playing ? bandLevels(frequencies, context.sampleRate, analyser.fftSize) : [0, 0, 0];
     const grid = tracks[current].beatGrid;
     const beatGap = grid ? clamp(0.68 * 60000 / grid.bpm, 180, 420) : 280;
@@ -575,7 +590,7 @@ function draw(now) {
     const energy = Math.max(...raw);
     if (playing) beatRed.update(mediaMs, Boolean(beat), energy, grid, songMotion.bpm);
     const songFlash = playing ? beatRed.levelAt(lightTime) : 0;
-    if (playing) songRainbow.update(now, raw, songFlash > 0);
+    if (playing) songRainbow.update(now, raw, songFlash > 0, songMotion.bpm ?? grid?.bpm);
     const positions = [inCamera ? clamp(cameraTilt, tiltRange.min, tiltRange.max) : songTilt, songPan];
     // A missing hand falls back to the song. A confirmed fist turns the light off.
     const gestureLevel = fingerCount === null ? undefined : fingerRed(fingerCount, now - fingerSince);

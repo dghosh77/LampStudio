@@ -1,18 +1,13 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#111111"><title>Lamp Studio</title><link rel="stylesheet" href="styles.css?v=lighting-modes"></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#111111"><title>Lamp Studio</title><link rel="stylesheet" href="styles.css?v=readable-studio"></head>
 <body>
-<div class="shell">
-<aside class="sidebar">
-  <a class="brand" href="#"><span class="brand-mark">l<span> / </span>s</span><span>LAMP<br>STUDIO</span></a>
-  
-  <a class="nav active" href="#studio">Studio </a>
-  <a class="nav" href="#library">Library</a>
-
-</aside>
-<main id="studio">
-<header><div class="header-right"><span id="connectionBadge" class="badge"> Audio preview</span><label class="sr-only" for="transport">Connection</label><select id="transport"><option value="usb">USB</option><option value="ble">Bluetooth</option></select><button id="connect" class="button small">Connect </button></div></header>
-<div class="page-intro"><div><h1>Lamp control</h1></div><span id="sessionState" hidden></span></div>
+<main id="studio" class="studio-page">
+<header class="studio-header">
+ <h1>Lamp Studio</h1>
+ <div class="header-right"><span id="connectionBadge" class="badge">Audio preview</span><label class="sr-only" for="transport">Connection</label><select id="transport"><option value="usb">USB</option><option value="ble">Bluetooth</option></select><button id="connect" class="button small">Connect</button></div>
+ <span id="sessionState" hidden></span>
+</header>
 <div class="workspace-grid">
 <section class="panel player">
  <div class="panel-top"><span class="eyebrow">Music</span><button id="addMusic" class="text-button">Add music</button><input type="file" id="fileInput" accept="audio/*,.mp3,.wav,.m4a,.ogg,.flac" multiple hidden></div>
@@ -36,7 +31,13 @@
 <section class="panel output-panel">
  <div class="panel-top"><span class="eyebrow">Lamp</span><span class="mono muted" id="outputMode" hidden>LOCAL PREVIEW</span></div>
  <div class="model-panel"><canvas id="lampModel" tabindex="0" aria-label="3D lamp model. Drag or use arrow keys to orbit."></canvas><div class="model-toolbar"><span id="previewSource">SIMULATED OUTPUT</span><button id="resetView" class="text-button">Front view</button></div><div class="model-angles"><span id="tiltAngle">Tilt 0°</span><span id="panAngle">Pan 0°</span></div><p class="model-note">Drag to rotate.</p></div>
- <div class="color-readout"><div id="colorSwatch" class="color-swatch" aria-label="Preview color"></div><div><span class="eyebrow" id="colorSource" hidden>CALCULATED COLOR</span><strong id="colorHex">#000000</strong><span id="colorRGB">Preview RGB 0 / 0 / 0</span><span id="deviceOutput" hidden></span></div></div><div class="spectrum-header"><span class="eyebrow"></span><span class="mono" id="beatLabel">AWAITING AUDIO</span></div><canvas id="spectrum" aria-label="Live audio frequency spectrum"></canvas>
+ <div class="color-readout">
+  <div id="colorSwatch" class="color-swatch" aria-label="Preview color"></div>
+  <div class="color-details">
+   <div class="color-values"><strong id="colorHex">#000000</strong><span class="pitch-note" title="Estimated dominant note">Note <b id="pitchNote">—</b></span></div>
+   <span id="colorRGB">Preview RGB 0 / 0 / 0</span><span id="deviceOutput" hidden></span>
+  </div>
+ </div><div class="spectrum-header"><span class="eyebrow"></span><span class="mono" id="beatLabel">AWAITING AUDIO</span></div><canvas id="spectrum" aria-label="Live audio frequency spectrum"></canvas>
  <div class="bands"><div><span>RED</span><strong id="bassValue">000</strong></div><div><span>GREEN</span><strong id="midValue">000</strong></div><div><span>BLUE</span><strong id="trebleValue">000</strong></div></div>
 </section>
 <section class="panel controls">
@@ -51,7 +52,7 @@
 </div>
 <footer><span> <span id="footerStatus" hidden>Audio stays local. No account needed.</span></span></footer>
 <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
-</main></div>
+</main>
 
-<script type="module" src="app.js?v=dim-red-output"></script>
+<script type="module" src="app.js?v=notes-and-palette"></script>
 </body></html>

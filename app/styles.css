@@ -35,3 +35,32 @@ input[type=range]{height:6px;margin:18px 0}input[type=range]::-webkit-slider-thu
 p.control-help:empty{display:none}.panel-top>.eyebrow:empty{display:none}.header-right{margin-left:auto}
 .mode-options{display:flex;flex-wrap:wrap;gap:8px 12px}
 .mode-options button{white-space:nowrap}
+.color-details{min-width:0;flex:1}
+.color-values{display:flex;align-items:baseline;flex-wrap:wrap;gap:0 12px}
+.pitch-note{font:13px var(--mono);white-space:nowrap;color:#c1c1c1}
+.pitch-note b{font-size:15px;color:#fff;font-weight:600}
+.color-details #colorRGB,.color-details #deviceOutput{display:block;font:12px var(--mono);color:#c1c1c1}
+
+.studio-page{width:100%;max-width:1440px;margin:0 auto;padding:0 clamp(16px,3.5vw,44px);font-size:16px}
+.studio-header{height:auto;min-height:78px;padding:14px 0;flex-wrap:wrap;gap:12px 20px;margin-bottom:22px}
+.studio-header h1{margin:0;font-size:clamp(25px,3.3vw,36px);line-height:1.15;letter-spacing:-.035em}
+.studio-header .header-right{width:auto;justify-content:flex-end;gap:10px}
+.studio-page .eyebrow,.studio-page .badge,.studio-page .time-row,.studio-page .queue-heading .mono,
+.studio-page .queue-number,.studio-page .queue-duration,.studio-page .library-status,
+.studio-page .drop-hint,.studio-page .volume-label,.studio-page .volume-label span,
+.studio-page .model-toolbar,.studio-page .model-angles,.studio-page .model-note,
+.studio-page .camera-options,.studio-page .camera-help,.studio-page .bands span,
+.studio-page .color-details #colorRGB,.studio-page .color-details #deviceOutput,.studio-page .pitch-note{
+ font-size:14px;color:#d0d0d0;
+}
+.studio-page .queue-name,.studio-page .button,.studio-page .button.small,
+.studio-page .text-button,.studio-page .segmented button,.studio-page #transport{font-size:15px}
+.studio-page .pitch-note b{font-size:17px}
+.studio-page #beatLabel{font-size:18px;font-weight:600;letter-spacing:0;color:#f2f2f2;font-variant-numeric:tabular-nums}
+.studio-page .queue-duration{white-space:nowrap}
+@media(max-width:540px){
+ .studio-header{justify-content:space-between}
+ .studio-header .header-right{justify-content:flex-start;margin-left:0}
+ .studio-page .queue-select{gap:8px}
+ .studio-page .volume-label{max-width:110px}
+}
