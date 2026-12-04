@@ -1,3 +1,5 @@
+import {noteHue} from './pitch.js?v=note-colors';
+
 export const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 export function clock(seconds) {
   if (!Number.isFinite(seconds)) return '0:00';
@@ -27,31 +29,99 @@ export class BeatDetector {
     return (++this.count - 1) % 4 + 1;
   }
 }
-export function controlFrame(previewRgb, positions, limits=null, compact=false) {
+export function controlFrame(previewRgb, positions, limits=null, compact=false, tracked=false) {
   // Keep the preview's brightness envelope and drive only the working red channel.
   const red = Math.round(clamp(Math.max(...previewRgb), 0, 255));
   const servos = positions.map((n,i) => Math.round(clamp(n, limits?.min[i]??1050, limits?.max[i]??1950)));
-  return compact ? `C,${red},${servos.join(',')}` : `CONTROL,${red},0,0,${servos.join(',')}`;
+  return tracked ? `S,${red},${servos.join(',')}` : compact ? `C,${red},${servos.join(',')}` : `CONTROL,${red},0,0,${servos.join(',')}`;
 }
 
-function hueRgb(hueDegrees, level) {
+export function devLedFrame(levels, positions, limits, tracked = false) {
+  const hex = (value, width) => Math.round(value).toString(16).toUpperCase().padStart(width, '0');
+  const rgb = levels.map(value => hex(clamp(value, 0, 255), 2)).join('');
+  const [tilt, pan] = positions.map((value, i) => hex(clamp(value, limits.min[i], limits.max[i]), 3));
+  return `${tracked ? 'T' : 'L'},${rgb},${tilt},${pan}`;
+}
+
+// Keep one dominant color through short variations in the music.
+class HeldChoice {
+  constructor() {
+    this.value = null;
+    this.candidate = null;
+    this.changedAt = 0;
+    this.candidateAt = 0;
+  }
+  update(time, candidate) {
+    if (candidate === null || candidate === this.value) {
+      this.candidate = null;
+    } else if (this.value === null) {
+      this.value = candidate;
+      this.changedAt = time;
+    } else if (candidate !== this.candidate) {
+      this.candidate = candidate;
+      this.candidateAt = time;
+    } else if (time - this.changedAt >= 4200 && time - this.candidateAt >= 1650) {
+      this.value = candidate;
+      this.changedAt = time;
+      this.candidate = null;
+    }
+    return this.value;
+  }
+}
+
+export class ThreeLedMusic {
+  constructor() { this.reset(); }
+  reset() {
+    this.last = null;
+    this.peaks = [48, 40, 34];
+    this.levels = [0, 0, 0];
+    this.sectionLevels = [0, 0, 0];
+    this.weights = [1, 1, 1];
+    this.dominant = new HeldChoice();
+    this.history = [];
+  }
+  update(time, bands) {
+    if (this.last !== null && (time < this.last || time - this.last > 500)) this.reset();
+    const dt = this.last === null ? 20 : clamp(time - this.last, 0, 80);
+    this.last = time;
+    const floors = [16, 13, 11];
+    const sectionBlend = 1 - Math.exp(-dt / 1100);
+    for (let i = 0; i < 3; i++) {
+      const level = Math.max(0, bands[i] - floors[i]);
+      this.peaks[i] = Math.max(28, level, this.peaks[i] * Math.exp(-dt / 4000));
+      const target = 255 * (level / this.peaks[i]) ** 1.55;
+      const response = target > this.levels[i] ? 46 : 175;
+      this.levels[i] += (target - this.levels[i]) * (1 - Math.exp(-dt / response));
+      this.sectionLevels[i] += (target - this.sectionLevels[i]) * sectionBlend;
+    }
+    const strongest = this.sectionLevels.indexOf(Math.max(...this.sectionLevels));
+    const baseline = this.dominant.value === null ? 0 : this.sectionLevels[this.dominant.value];
+    const candidate = this.sectionLevels[strongest] >= Math.max(12, baseline + 18) ? strongest : null;
+    const dominant = this.dominant.update(time, candidate);
+    const crossfade = 1 - Math.exp(-dt / 600);
+    const levels = this.levels.map((value, i) => {
+      const weight = dominant === null || i === dominant ? 1 : 0.46;
+      this.weights[i] += (weight - this.weights[i]) * crossfade;
+      const scaled = value * this.weights[i];
+      return scaled < 3 ? 0 : Math.round(scaled);
+    });
+    this.history.push({time, levels});
+    while (this.history.length > 1 && this.history[1].time <= time - 1000) this.history.shift();
+  }
+  levelsAt(time) {
+    for (let i = this.history.length - 1; i >= 0; i--) {
+      if (this.history[i].time <= time) return this.history[i].levels;
+    }
+    return [0, 0, 0];
+  }
+}
+
+function hueRgb(hueDegrees, level, saturation = 1) {
   const h = (hueDegrees % 360 + 360) % 360 / 60;
   const v = level;
   const x = v * (1 - Math.abs(h % 2 - 1));
-  return [[v,x,0],[x,v,0],[0,v,x],[0,x,v],[x,0,v],[v,0,x]][Math.floor(h)].map(Math.round);
-}
-
-// Interpolate from cool blues through green and yellow to orange, red, and pink.
-// Unwrapped degrees keep the transition through red on the intended path.
-const SONG_PALETTE = [[0, 233], [0.24, 198], [0.42, 152], [0.55, 100],
-  [0.65, 52], [0.75, 22], [0.83, 0], [0.94, -30], [1, -48]];
-
-function songHue(activity) {
-  const index = SONG_PALETTE.findIndex(([point]) => activity <= point);
-  if (index === 0) return SONG_PALETTE[0][1];
-  const [start, first] = SONG_PALETTE[index - 1];
-  const [end, next] = SONG_PALETTE[index];
-  return first + (next - first) * (activity - start) / (end - start);
+  return [[v,x,0],[x,v,0],[0,v,x],[0,x,v],[x,0,v],[v,0,x]][Math.floor(h)]
+    .map(channel => Math.round(v + (channel - v) * saturation));
 }
 
 export class SongRainbow {
@@ -60,44 +130,53 @@ export class SongRainbow {
   reset() {
     this.last = null;
     this.energy = 0;
-    this.recentPeak = 85;
     this.brightness = 0;
-    this.hue = 225;
-    this.tone = 0.5;
+    this.hue = null;
+    this.targetHue = null;
+    this.saturation = 0.58;
     this.accent = 0;
   }
 
-  update(now, [bass, mid, treble], onBeat, bpm = null) {
+  update(now, bands, onBeat, note = null) {
+    if (this.last !== null && (now < this.last || now - this.last > 2000)) this.reset();
     const dt = this.last === null ? 0.04 : clamp((now - this.last) / 1000, 0, 0.12);
     this.last = now;
     const approach = (value, target, seconds) => value + (target - value) * (1 - Math.exp(-dt / seconds));
-    const input = Math.max(bass, mid, treble);
+    const input = Math.max(...bands);
     this.energy = approach(this.energy, input, input > this.energy ? 0.26 : 0.68);
-    this.recentPeak = Math.max(85, this.energy, this.recentPeak * Math.exp(-dt / 12));
     this.accent = approach(this.accent, Number(onBeat), onBeat ? 0.12 : 0.44);
 
-    if (input > 12) {
-      // Compensate for the smaller levels typical of upper bands.
-      const tone = (0.48 * mid + 1.85 * treble) / (0.72 * bass + 1.15 * mid + 1.85 * treble);
-      this.tone = approach(this.tone, tone, 0.55);
-      const relative = clamp((this.energy / this.recentPeak - 0.35) / 0.65, 0, 1);
-      const absolute = clamp((this.energy - 25) / 100, 0, 1);
-      const pace = bpm ? clamp((bpm - 76) / 54, 0, 1) : 0.62;
-      const energy = (0.55 * relative + 0.45 * absolute + 0.14 * this.accent - 0.16) / 0.8;
-      const activity = clamp(energy * (0.43 + 0.62 * pace), 0, 1);
-      const toneOffset = (0.45 - this.tone) * (16 + 44 * activity);
-      this.hue = approach(this.hue, songHue(activity) + toneOffset, 0.65);
+    // Keep heading toward the most recent confirmed note through drum hits.
+    this.targetHue = noteHue(note) ?? this.targetHue;
+    if (this.hue === null) this.hue = this.targetHue;
+    else {
+      const delta = ((this.targetHue - this.hue + 540) % 360) - 180;
+      const move = approach(0, delta, 0.47);
+      this.hue = (this.hue + clamp(move, -120 * dt, 120 * dt) + 360) % 360;
     }
+    const saturation = clamp(0.52 + 0.45 * this.energy / 255 + 0.12 * this.accent, 0.52, 1);
+    this.saturation = approach(this.saturation, saturation, 0.54);
     this.brightness = Math.round(clamp((this.energy - 12) * (2.15 + 0.55 * this.accent), 0, 255));
   }
 
   rgb(level = this.brightness) {
-    return hueRgb(this.hue, level);
+    return this.hue === null ? [level, level, level] : hueRgb(this.hue, level, this.saturation);
   }
 }
 
-export function redFlashDuration(beatMs) {
-  return clamp(0.8 * beatMs - 120, 95, 480);
+function redCalm(beatMs, energy) {
+  return Math.max(clamp((beatMs - 340) / 430, 0, 1), clamp((0.58 - energy) / 0.46, 0, 1));
+}
+
+export function redBeat(beatMs, hit, energy, previousHit, gapMs) {
+  const drop = previousHit >= 0 && hit >= 0.74 && energy < 0.52
+    && (hit - previousHit >= 0.20 || gapMs >= 1.55 * beatMs);
+  if (drop) return {duration: clamp(beatMs * 0.24, 80, 145), peak: 255};
+  const calm = redCalm(beatMs, energy);
+  const quick = clamp(0.32 * beatMs, 95, 240);
+  const longFlash = clamp(0.76 * beatMs, 225, 690);
+  return {duration: quick + (longFlash - quick) * calm,
+    peak: Math.round(190 + 65 * clamp(hit / 0.69, 0, 1))};
 }
 
 export class BeatRed {
@@ -105,26 +184,39 @@ export class BeatRed {
   reset() {
     this.pulses = [];
     this.lastPulse = -Infinity;
-    this.gridBeat = null;
-    this.lastTime = -Infinity;
+    this.lastAudible = -Infinity;
+    this.lastTime = null;
+    this.lastHit = -1;
+    this.beatMs = 500;
+    this.energy = 0;
   }
-  update(timeMs, beat, peak, grid, bpm = null) {
-    if (timeMs < this.lastTime) this.reset();
+  update(timeMs, beat, hit, level, bpm, audible) {
+    if (this.lastTime !== null && timeMs < this.lastTime) this.reset();
+    const elapsed = this.lastTime === null ? 20 : timeMs - this.lastTime;
     this.lastTime = timeMs;
-    const period = 60000 / (grid?.bpm || bpm || 120);
-    const index = grid ? Math.floor((timeMs - grid.offset * 1000) / period) : null;
-    const nextGridBeat = this.gridBeat !== null && index !== this.gridBeat;
-    this.gridBeat = index;
-    this.pulses = this.pulses.filter(pulse => pulse.until >= timeMs - 1000);
+    this.beatMs = 60000 / (bpm || 120);
+    if (audible) this.lastAudible = timeMs;
+    const oldest = timeMs - 1600;
+    while (this.pulses.length && this.pulses[0].at < oldest) this.pulses.shift();
     const gap = timeMs - this.lastPulse;
-    if (peak < 15 || gap < period * 0.55) return;
-    // Use quieter sections' beat grid if no strong onset drives the flash.
-    if (!beat && !(nextGridBeat && gap >= period * 0.94)) return;
-    this.pulses.push({at: timeMs, until: timeMs + redFlashDuration(period)});
-    this.lastPulse = timeMs;
+    if (beat && audible && gap >= Math.min(180, 0.52 * this.beatMs)) {
+      this.pulses.push({at: timeMs, ...redBeat(this.beatMs, hit, this.energy, this.lastHit, gap)});
+      this.lastPulse = timeMs;
+      this.lastHit = hit;
+    }
+    this.energy += (level - this.energy) * (1 - Math.exp(-elapsed / 620));
   }
   levelAt(timeMs) {
-    return this.pulses.some(pulse => pulse.at <= timeMs && timeMs < pulse.until) ? 255 : 0;
+    if (timeMs < 0) return 0;
+    const quiet = timeMs - this.lastAudible;
+    const calm = redCalm(this.beatMs, this.energy);
+    const sustain = 62 * calm * calm * (1 - clamp((quiet - 220) / 270, 0, 1));
+    const hold = sustain >= 8 ? sustain : 0;
+    if (quiet >= 490) return 0;
+    const pulse = this.pulses.findLast(p => p.at <= timeMs);
+    if (!pulse || timeMs - pulse.at >= pulse.duration) return Math.round(hold);
+    const release = clamp(((timeMs - pulse.at) / pulse.duration - 0.34) / 0.66, 0, 1);
+    return Math.round(hold + (pulse.peak - hold) * (1 + Math.cos(Math.PI * release)) / 2);
   }
 }
 
@@ -181,8 +273,21 @@ export function estimateBeatGrid(samples, sampleRate) {
   return {bpm: 60 / period, offset};
 }
 
-export function sweepBeatCount(beatSeconds, minimumCycle = 4.6) {
-  return Math.max(8, 4 * Math.ceil(minimumCycle / (4 * beatSeconds)));
+export function panCycleSeconds(beatSeconds, panRange) {
+  const speedLimit = 700 * 0.94;
+  const accelerationLimit = 1800 * 0.86;
+  return Math.max(6 + 4 * beatSeconds, 2 * Math.PI * panRange / speedLimit,
+    2 * Math.PI * Math.sqrt(panRange / accelerationLimit));
+}
+
+export function beatsPerTiltSide(beatSeconds) {
+  return beatSeconds >= 0.54 ? 2 : 4;
+}
+
+export function tiltDepth(beatSeconds, beatsPerSide, requestedUs, gapSeconds = beatSeconds) {
+  const rate = Math.PI / (beatSeconds * beatsPerSide);
+  const width = 0.36 + 0.79 * clamp((gapSeconds - 0.28) / 0.54, 0, 1);
+  return Math.min(requestedUs * width, 375, 610 / rate, 1430 / (rate * rate));
 }
 
 export class MusicMotion {
@@ -193,8 +298,12 @@ export class MusicMotion {
     this.beatPeriod = null;
     this.phase = 0;
     this.sweepCycle = null;
-    this.sectionEnergy = 0;
     this.fade = 0;
+    this.tiltBeatPhase = 0;
+    this.tiltCorrection = 0;
+    this.tiltGap = null;
+    this.tiltSide = null;
+    this.section = 0;
   }
   step(time, onset, bands, panRange, grid, tiltRange) {
     if (this.time === null || time < this.time || time - this.time > 0.5) {
@@ -205,33 +314,39 @@ export class MusicMotion {
     this.time = time;
     const [bass, mid, treble] = bands;
     const energy = Math.sqrt(clamp((0.72 * bass + 0.23 * mid + 0.05 * treble - 14) / 150, 0, 1));
-    this.sectionEnergy += (energy - this.sectionEnergy) * (1 - Math.exp(-dt / 0.65));
-    this.fade += (1 - this.fade) * (1 - Math.exp(-dt / 0.35));
     if (onset) {
       const gap = this.beatTime === null ? 0 : time - this.beatTime;
       if (gap >= 0.28 && gap <= 1.15) {
         this.beatPeriod = this.beatPeriod === null ? gap : this.beatPeriod + (gap - this.beatPeriod) * 0.22;
       }
       this.beatTime = time;
+      this.tiltCorrection = Math.round(this.tiltBeatPhase) - this.tiltBeatPhase;
     }
-    const period = grid ? 60 / grid.bpm : this.beatPeriod;
+    const elapsedSinceBeat = this.beatTime === null ? Infinity : time - this.beatTime;
+    const period = grid ? 60 / grid.bpm : (elapsedSinceBeat < 3 * this.beatPeriod ? this.beatPeriod : null);
     const bpm = period ? 60 / period : null;
-    // The playhead keeps the sweep locked to the track through pauses and seeking.
+    this.fade += ((period ? 1 : 0) - this.fade) * (1 - Math.exp(-dt / 0.35));
+    // Keep the sweep continuous when the tempo estimate changes.
     if (period) {
-      const cycle = sweepBeatCount(period) * period;
+      const cycle = panCycleSeconds(period, panRange);
       this.sweepCycle ??= cycle;
       this.sweepCycle += (cycle - this.sweepCycle) * (1 - Math.exp(-dt / 0.75));
-      if (grid) this.phase = (time - grid.offset) * 2 * Math.PI / cycle;
-      else this.phase = (this.phase + dt * 2 * Math.PI / this.sweepCycle) % (2 * Math.PI);
+      this.phase = (this.phase + dt * 2 * Math.PI / this.sweepCycle) % (2 * Math.PI);
     }
-    // Vary the speed at the center by up to 5% while preserving the beat and endpoints.
-    const tempoBias = clamp(((bpm ?? 150) - 150) / 50, -1, 1);
-    const panPhase = this.phase + 0.025 * tempoBias * Math.sin(2 * this.phase);
-    const sweep = period ? this.fade : 0;
-    const pan = panRange * (0.78 + 0.22 * this.sectionEnergy) * sweep * Math.sin(panPhase);
+    const pan = panRange * this.fade * Math.sin(this.phase);
     const tiltTravel = Math.min(tiltRange.max - tiltRange.center, tiltRange.center - tiltRange.min);
-    // Both axes follow the beat grid, with their fastest portions separated in time.
-    const tilt = tiltTravel * (0.90 + 0.07 * this.sectionEnergy) * sweep * Math.cos(this.phase);
+    this.section += (energy - this.section) * (1 - Math.exp(-dt / 0.7));
+    const beatSeconds = period ?? 0.5;
+    if (period && this.tiltSide === null) this.tiltSide = beatsPerTiltSide(period);
+    const side = this.tiltSide ?? beatsPerTiltSide(beatSeconds);
+    const detectedGap = this.beatPeriod ?? beatSeconds;
+    this.tiltGap ??= detectedGap;
+    this.tiltGap += (detectedGap - this.tiltGap) * (1 - Math.exp(-dt / 0.6));
+    const correction = clamp(this.tiltCorrection * dt * 1.6, -0.13 * dt / beatSeconds, 0.13 * dt / beatSeconds);
+    this.tiltCorrection -= correction;
+    this.tiltBeatPhase += dt / beatSeconds + correction;
+    const tilt = this.fade * tiltDepth(beatSeconds, side, tiltTravel * (0.28 + 0.67 * this.section), this.tiltGap)
+      * Math.cos(Math.PI * this.tiltBeatPhase / side);
     return {positions: [Math.round(tiltRange.center + tilt), Math.round(1500 + pan)], bpm};
   }
 }

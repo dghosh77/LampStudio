@@ -1,5 +1,13 @@
 export const FINGER_COLORS=[[0,0,0],[255,0,0],[255,0,0],[255,0,0],[0,0,0],[0,0,0]];
 export const FINGER_NAMES=['Off','Steady','Slow flash','Fast flash','Off','Off'];
+export const RAINBOW_FINGERS = [
+ {name: 'Off', rgb: [0, 0, 0]},
+ {name: 'Blue', rgb: [36, 116, 255]},
+ {name: 'Purple', rgb: [143, 65, 255]},
+ {name: 'Green', rgb: [24, 210, 107]},
+ {name: 'Orange', rgb: [255, 123, 30]},
+ {name: 'Pink', rgb: [255, 64, 156]},
+];
 export function fingerRed(count, elapsedMs) {
  if(count===1)return 255;
  if(count===2)return elapsedMs%960<480 ? 255 : 0;

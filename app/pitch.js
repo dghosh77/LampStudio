@@ -7,6 +7,13 @@ export function noteName(frequency) {
   return `${NOTES[(midi % 12 + 12) % 12]}${Math.floor(midi / 12) - 1}`;
 }
 
+export function noteHue(note) {
+  const match = /^([A-G]♯?)-?\d+$/.exec(note?.replace('#', '♯') ?? '');
+  const pitchClass = match ? NOTES.indexOf(match[1]) : -1;
+  // Circle of fifths: C, G, and D are adjacent on the color wheel.
+  return pitchClass < 0 ? null : (pitchClass * 210) % 360;
+}
+
 export function estimatePitch(input, sampleRate) {
   const stride = Math.max(1, Math.round(sampleRate / 12000));
   const rate = sampleRate / stride;

@@ -1,4 +1,19 @@
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+export async function runRedTest(serial, signal, compact, durationMs = 6000) {
+  await serial.command('SOURCE,WEB', 'SOURCE,WEB', signal);
+  await serial.command('CONFIG,28,50,280,1000,240', 'OK CONFIG', signal);
+  await serial.command('MOTION,0,50', 'OK MOTION', signal);
+  const frame = compact ? 'C,255,1500,1500' : 'CONTROL,255,0,0,1500,1500';
+  const end = performance.now() + durationMs;
+  do {
+    signal.throwIfAborted();
+    const written = await serial.send(frame, true);
+    if (!written) throw new Error('Lamp disconnected during the red test.');
+    await sleep(Math.min(200, Math.max(0, end - performance.now())));
+  } while (performance.now() < end);
+  signal.throwIfAborted();
+}
 export class LampSerial extends EventTarget {
   constructor(serial = globalThis.navigator?.serial) {
     super(); this.api = serial; this.port = null; this.writer = null; this.reader = null;
@@ -26,7 +41,7 @@ export class LampSerial extends EventTarget {
       if (!this.connected) throw new Error('No Lamp Studio firmware response. Upload the included sketch, then reconnect.');
       await this.send('STOP');
       await this.send('MOTION,0,200');
-      this.emit('status', 'Connected · ESP32-S3');
+      this.emit('status', 'Connected');
     } catch (error) {
       await this.disconnect();
       throw error;

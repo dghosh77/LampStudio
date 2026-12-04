@@ -1,13 +1,13 @@
-import {FINGER_NAMES,fingerRed} from './fingers.js?v=red-sync';
-import {ArmVision} from './vision.js?v=red-sync';
-import {cameraTiltDegrees, cameraTiltRange} from './arm-mapping.js?v=tilt135';
+import {FINGER_NAMES, RAINBOW_FINGERS, fingerRed} from './fingers.js?v=forearm-tilt';
+import {ArmVision} from './vision.js?v=forearm-tilt';
+import {cameraTiltDegrees, cameraTiltRange} from './arm-mapping.js?v=forearm-tilt';
 import {requestBluetoothPort} from './bluetooth.js';
 import {Lamp3D} from './lamp3d.js?v=tilt135';
 import {loadTracks, saveTrack, deleteTrack} from './library.js';
-import {clamp, clock, bandLevels, BeatRed, BeatDetector, estimateBeatGrid, limitServoFrame, controlFrame, SongRainbow, MusicMotion} from './core.js?v=full-sweep';
-import {planSong, sweepAt, flashAt, playbackClocks} from './performance.js?v=full-sweep';
-import {PitchTracker} from './pitch.js?v=notes-and-palette';
-import {LampSerial} from './serial.js';
+import {clamp, clock, bandLevels, BeatRed, BeatDetector, estimateBeatGrid, limitServoFrame, controlFrame, devLedFrame, SongRainbow, MusicMotion, ThreeLedMusic} from './core.js?v=note-colors';
+import {planSong, sweepAt, redAt, playbackClocks} from './performance.js?v=rainbow-wheel';
+import {PitchTracker} from './pitch.js?v=note-colors';
+import {LampSerial, runRedTest} from './serial.js?v=rainbow-wheel';
 const $ = id => document.getElementById(id);
 const serial = new LampSerial({requestPort:()=> $('transport').value==='ble'?requestBluetoothPort():navigator.serial?.requestPort()||Promise.reject(new Error('Use Chrome or Edge for USB.')),addEventListener(){}});
 let cameraAutoCalibrate=false;
@@ -23,28 +23,31 @@ const model=new Lamp3D($('lampModel'));
 $('resetView').onclick=()=>model.reset();
 const audio = new Audio(); audio.preload = 'metadata';
 let context, analyser, volumeNode, speakerDelay, frequencies, pitchSamples;
-let nextPitchAt = 0;
+let nextPitchAt = 0, dominantNote = null;
 let speakerLeadMs = 0;
 let current = 0, mode = 'music', motors = false, stopped = true, connecting = false;
-let rainbow = false;
+let lightingMode = 'red';
 let busyLoading = false, loadVersion = 0, noticeTimer, lastFrame = 0;
 let wave = new Float32Array(220), levels = [0, 0, 0];
 const detector = new BeatDetector();
 const beatRed = new BeatRed();
+const threeLeds = new ThreeLedMusic();
 const songRainbow = new SongRainbow();
 const pitchTracker = new PitchTracker();
 const musicMotion = new MusicMotion();
-const PAN_TRAVEL_US = 480;
+const PAN_TRAVEL_US = 500;
 let boardRanges=null, motionLimit=PAN_TRAVEL_US, smoothBoard=false;
-let fullSweepBoard = false;
+let fullSweepBoard = false, trackSyncBoard = false, devLedBoard = false;
 let appliedMotionRange = 0;
 let telemetry = null, telemetryTime = 0, hardwareProfile='';
-const config = () => ({brightness:fullSweepBoard ? 45 : smoothBoard ? 28 : 8,sensitivity:50,hold:280,slew:1000,gap:240,amount:motionLimit});
+let redTest = null;
+let devCanCenter = false, devCentering = null;
+const config = () => ({brightness:devLedBoard ? 100 : fullSweepBoard ? 45 : smoothBoard ? 28 : 8,sensitivity:50,hold:280,slew:1000,gap:240,amount:motionLimit});
 const tracks = [{name: 'Studio pulse', detail: 'An original 24-second loop / 100 BPM', duration: 24, builtin: true, url: null, wave: null, beatGrid: {bpm: 100, offset: 0}}];
 const value = id => Number($(id).value);
 function notify(message) { $('notice').textContent = message; $('notice').hidden = false; clearTimeout(noticeTimer); noticeTimer = setTimeout(() => $('notice').hidden = true, 6500); }
 function transmit(line, frame = false) { if (serial.connected) serial.send(line, frame).catch(error => notify(`Connection issue: ${error.message}`)); }
-function sendControl(now, rgb, target, limits) {
+function sendControl(now, rgb, target, limits, tracked = false) {
   if (wirePending || now - controlFrameAt < 36) return;
   controlFrameAt = now;
   const epoch = outputEpoch;
@@ -53,7 +56,9 @@ function sendControl(now, rgb, target, limits) {
   const positions = motors && !smoothBoard ? limitServoFrame(previous, target, elapsed) : target;
   const compact = smoothBoard && $('transport').value === 'ble';
   wirePending = true;
-  serial.send(controlFrame(rgb, positions, limits, compact), true).then(sent => {
+  const frame = devLedBoard && lightingMode === 'three'
+    ? devLedFrame(rgb, positions, limits, tracked) : controlFrame(rgb, positions, limits, compact, tracked);
+  serial.send(frame, true).then(sent => {
     if (sent && epoch === outputEpoch) {
       wirePositions = positions;
       wirePositionAt = now;
@@ -62,11 +67,11 @@ function sendControl(now, rgb, target, limits) {
     }
   }).catch(error => notify(`Connection issue: ${error.message}`)).finally(() => { wirePending = false; });
 }
-function outputTiming(mediaMs) {
+function outputTiming(mediaMs, tracked) {
   if (!serial.connected) return {heard: mediaMs, light: mediaMs, motion: mediaMs};
   const bluetooth = $('transport').value === 'ble';
   const initial = bluetooth ? (smoothBoard ? 30 : 55) : 10;
-  return playbackClocks(mediaMs, speakerLeadMs, writeLatencyMs ?? initial, smoothBoard, fullSweepBoard);
+  return playbackClocks(mediaMs, speakerLeadMs, writeLatencyMs ?? initial, smoothBoard, fullSweepBoard, tracked);
 }
 function setMotion(on, send = true) {
   motors = Boolean(on && serial.connected); $('motionToggle').setAttribute('aria-checked', String(motors));
@@ -80,9 +85,14 @@ function connectionUI() {
   $('connect').textContent = connected ? 'Disconnect' : 'Connect';
   $('transport').disabled=connected||connecting;
   $('motionToggle').disabled = !connected||mode==='camera';
+  $('testRed').disabled = !connected || Boolean(redTest) || devCentering;
+  $('centerDev').hidden = !connected || !devCanCenter;
+  $('centerDev').disabled = devCentering || Boolean(redTest);
+  $('threeLedMode').disabled = connected && !devLedBoard;
+  if ($('threeLedMode').disabled && lightingMode === 'three') selectLighting('red');
   $('outputMode').textContent = connected ? 'BOARD OUTPUT' : 'LOCAL PREVIEW';
   $('controlNote').textContent = connected ? `${$('transport').value==='ble'?'Bluetooth':'USB'} connected. Showing commanded outputs.` : 'Preview works without a lamp. Connect by USB or Bluetooth for physical output.';
-  $('footerStatus').textContent = connected ? `ESP32-S3 / ${$('transport').value==='ble'?'Bluetooth LE':'USB'} / ${hardwareProfile||'profile unreported'}` : 'Disconnected';
+  $('footerStatus').textContent = connected ? `${devLedBoard ? 'ESP32-WROOM-32' : 'ESP32-S3'} / ${$('transport').value==='ble'?'Bluetooth LE':'USB'} / ${hardwareProfile||'profile unreported'}` : 'Disconnected';
   if (!connected) setMotion(false, false);
   syncSpeakerDelay();
 }
@@ -91,8 +101,19 @@ serial.addEventListener('error', event => notify(event.detail));
 serial.addEventListener('line', event => {
   if(event.detail==='CAP,SMOOTH_RED') smoothBoard=true;
   if(event.detail==='CAP,FULL_SWEEP') fullSweepBoard=true;
+  if(event.detail==='CAP,TRACK_SYNC') trackSyncBoard=true;
+  if(event.detail==='CAP,DEV_CENTER') devCanCenter=true;
+  if(event.detail==='CENTER DONE') {
+    devCentering = null;
+    connectionUI();
+    notify('Center test complete. Switch off servo power before refitting the horns.');
+  }
+  if(event.detail==='CAP,DEV_3LED') {
+    devLedBoard = true;
+    selectLighting('three');
+  }
   if(event.detail.startsWith('PROFILE,')){
-    hardwareProfile=event.detail.split(',')[1];$('footerStatus').textContent=`ESP32-S3 / ${hardwareProfile}`;
+    hardwareProfile=event.detail.split(',')[1];$('footerStatus').textContent=`${devLedBoard ? 'ESP32-WROOM-32' : 'ESP32-S3'} / ${hardwareProfile}`;
   }
   if(event.detail.startsWith('RANGES,')){
     const r=event.detail.split(',').slice(1).map(Number);
@@ -115,7 +136,7 @@ $('connect').onclick = async () => {
   if (connecting) return;
   if (serial.connected) { stopAll(); await serial.disconnect(); hardwareProfile=''; return; }
   writeLatencyMs = null;
-  fullSweepBoard = false;
+  fullSweepBoard = trackSyncBoard = devLedBoard = devCanCenter = false;
   boardRanges=null;motionLimit=PAN_TRAVEL_US;smoothBoard=false;model.limits=undefined;$('motionAmount').max=PAN_TRAVEL_US;$('motionAmount').value=PAN_TRAVEL_US;$('motionAmount').oninput();$('rangeNote').textContent='';hardwareProfile='';connecting = true; $('transport').disabled=true; $('connect').disabled = true; $('connect').textContent = 'Connecting…';
   try {
     await serial.connect();
@@ -216,6 +237,7 @@ async function selectTrack(index, autoplay = false) {
   if (version === loadVersion && autoplay) await playAudio();
 }
 async function playAudio() {
+  if (redTest || devCentering) { notify('Press Stop all before playing music.'); return; }
   try {
     if (busyLoading) { notify('Preparing your track. Try play in a moment.'); return; }
     if (!audio.src) await selectTrack(current);
@@ -227,6 +249,12 @@ async function playAudio() {
   } catch (error) { stopped = true; notify(`Could not play this track: ${error.message}`); }
 }
 function stopAll(send = true) {
+  if (devCentering) {
+    devCentering.abort();
+    devCentering = null;
+    connectionUI();
+  }
+  redTest?.abort();
   cameraAutoCalibrate = false;
   cameraFollowing = false;
   cameraTilt = cameraTiltRange(boardRanges).center;
@@ -243,9 +271,11 @@ function stopAll(send = true) {
 function resetMusic() {
   detector.reset();
   beatRed.reset();
+  threeLeds.reset();
   songRainbow.reset();
   pitchTracker.reset();
   nextPitchAt = 0;
+  dominantNote = null;
   $('pitchNote').textContent = '—';
   musicMotion.reset();
   syncSpeakerDelay(true);
@@ -370,18 +400,43 @@ $('fingerColors').onchange=()=>{
 };
 $('cameraMode').onclick=()=>setMode('camera');
 $('musicMode').onclick = () => setMode('music');
-function selectLighting(useRainbow) {
-  rainbow = useRainbow;
-  $('redMode').setAttribute('aria-pressed', String(!rainbow));
-  $('rainbowMode').setAttribute('aria-pressed', String(rainbow));
+function selectLighting(selected) {
+  lightingMode = selected;
+  vision.rainbowFingers = selected === 'rainbow';
+  $('fingerLabel').textContent = vision.rainbowFingers ? 'Finger colors' : 'Finger flash';
+  $('fingerHelp').textContent = vision.rainbowFingers
+    ? '1 Blue · 2 Purple · 3 Green · 4 Orange · 5 Pink · Fist off'
+    : '1 Steady · 2 Slow flash · 3 Fast flash · Fist off';
+  $('redMode').setAttribute('aria-pressed', String(selected === 'red'));
+  $('rainbowMode').setAttribute('aria-pressed', String(selected === 'rainbow'));
+  $('threeLedMode').setAttribute('aria-pressed', String(selected === 'three'));
+  $('firstLedLabel').textContent = selected === 'three' ? 'BASS · LED 1' : 'RED';
+  $('secondLedLabel').textContent = selected === 'three' ? 'MIDS · LED 2' : 'GREEN';
+  $('thirdLedLabel').textContent = selected === 'three' ? 'TREBLE · LED 3' : 'BLUE';
 }
-$('redMode').onclick = () => selectLighting(false);
-$('rainbowMode').onclick = () => selectLighting(true);
+$('redMode').onclick = () => selectLighting('red');
+$('rainbowMode').onclick = () => selectLighting('rainbow');
+$('threeLedMode').onclick = () => selectLighting('three');
 $('motionToggle').onclick = () => { setMotion(!motors); if (motors) notify('Motion enabled. Use external motor power and keep the linkage clear.'); };
 $('motionAmount').oninput = () => {
   const amount = value('motionAmount'); $('motionAmountOut').textContent = `±${amount/10}° (${amount/5}° total)`;
 };
 for(const [id,unit] of [['holdTime','ms'],['slewRate','µs/s'],['beatGap','ms']]) $(id).oninput=()=>{$(id+'Out').textContent=`${value(id)} ${unit}`;};
+$('testRed').onclick = testRedOutput;
+$('centerDev').onclick = async () => {
+  if (!serial.connected || !devCanCenter || redTest || devCentering) return;
+  stopAll();
+  void vision.stop();
+  const test = new AbortController();
+  devCentering = test;
+  connectionUI();
+  try {
+    await serial.command('CENTER', 'CENTERING', test.signal);
+    if (devCentering === test) notify('Holding both servos at center for 10 seconds.');
+  } catch (error) {
+    if (!test.signal.aborted) { stopAll(); notify(error.message); }
+  }
+};
 $('stop').onclick = () => { stopAll(); vision.stop();$('cameraStatus').textContent='Camera off'; notify('All outputs stopped. Servo holding torque is released.'); };
 document.addEventListener('visibilitychange', () => { if (document.hidden) {stopAll();vision.stop();$('cameraStatus').textContent='Camera stopped while the tab was hidden.';} });
 window.addEventListener('pagehide', () => { stopAll(); vision.stop(); serial.disconnect(); });
@@ -420,7 +475,7 @@ function stopWebMotion(send = true) {
   if (send) transmit('STOP');
 }
 async function syncWebOutput() {
-  if (!serial.connected || connecting) return;
+  if (!serial.connected || connecting || redTest || devCentering) return;
   if (!webOutputWanted()) {
     if (webSourceReady || motionArming || motors) stopWebMotion();
     return;
@@ -460,6 +515,30 @@ async function syncWebOutput() {
     if (motionArming === arm) motionArming = null;
   }
 }
+async function testRedOutput() {
+  if (!serial.connected || redTest) return;
+  stopAll();
+  void vision.stop();
+  const test = new AbortController();
+  redTest = test;
+  $('testRed').disabled = true;
+  $('testRed').textContent = 'Testing red…';
+  notify('Look at the red LED. Motor power is off.');
+  try {
+    await runRedTest(serial, test.signal, smoothBoard && $('transport').value === 'ble');
+    const duty = telemetry?.active ? telemetry.rgb[0] : 0;
+    notify(duty > 0 ? `Board reported red PWM ${duty}/256. Check whether the LED lit.`
+      : 'The board did not report red PWM during the test.');
+  } catch (error) {
+    if (!test.signal.aborted) notify(error.message);
+  } finally {
+    if (serial.connected) transmit('STOP');
+    redTest = null;
+    $('testRed').textContent = 'Test red';
+    $('testRed').disabled = !serial.connected;
+  }
+}
+
 function stopCameraMotion() {
   cameraAutoCalibrate = false;
   cameraFollowing = false;
@@ -475,7 +554,7 @@ function haltCamera(message) {
   $('followStatus').textContent = message;
 }
 function followCamera() {
-  if (mode !== 'camera' || cameraFollowing || !vision.fresh() || !vision.mapper.center) return;
+  if (mode !== 'camera' || cameraFollowing || !vision.fresh() || vision.mapper.center === null) return;
   cameraFollowing = true;
   stopped = false;
   $('followArm').textContent = 'Pause tilt';
@@ -500,7 +579,7 @@ async function playCameraSong(request) {
   }
 }
 $('startCamera').onclick = async () => {
-  haltCamera('Waiting for your right arm');
+  haltCamera('Hold your right elbow at 90°, forearm upright.');
   const request = Symbol();
   cameraStartRequest = request;
   $('startCamera').disabled = true;
@@ -554,25 +633,20 @@ function draw(now) {
         cameraAutoCalibrate = false;
         followCamera();
       }
-      if (vision.running && now - vision.timestamp >= 750) $('cameraStatus').textContent = 'Waiting for camera…';
-      $('followArm').disabled = !cameraFollowing && (!freshPose || !vision.mapper.center);
+      $('followArm').disabled = !cameraFollowing && (!freshPose || vision.mapper.center === null);
       if (cameraCenterUntil && now >= cameraCenterUntil && !motionArming) {
         cameraCenterUntil = 0;
-        $('followStatus').textContent = cameraFollowing ? 'Tracking tilt' : 'Tilt centered. Show your right arm.';
+        $('followStatus').textContent = cameraFollowing ? 'Tracking tilt'
+          : cameraAutoCalibrate ? 'Hold your right elbow at 90°, forearm upright.' : 'Tilt centered.';
         void syncWebOutput();
       }
-      if (!cameraCenterUntil && cameraFollowing && !freshPose) haltCamera(playing ? 'Arm lost. Pan continues.' : 'Arm lost. Recenter.');
-      if (!cameraCenterUntil && cameraFollowing && freshPose) {
-        const cameraTarget = vision.targets({
-          tiltRange,
-          invertTilt: $('invertArmTilt').checked,
-          tiltOnly: true
-        });
-        if (cameraTarget) {
-          [cameraTilt] = cameraTarget;
-          const angle = vision.mapper.tiltAngle(vision.observation, $('invertArmTilt').checked);
-          $('followStatus').textContent = `Arm angle ${angle.toFixed(0)}° / tilt target ${cameraTiltDegrees(cameraTilt).toFixed(0)}°`;
-        }
+      if (!cameraCenterUntil && cameraFollowing) {
+        const invertTilt = $('invertArmTilt').checked;
+        cameraTilt = vision.tiltTarget({tiltRange, invertTilt});
+        const angle = vision.mapper.tiltAngle(freshPose ? vision.observation : null, invertTilt);
+        const status = angle === null ? 'Tilt centering. Show your right arm to resume.'
+          : `Forearm ${angle.toFixed(0)}° · Lamp tilt ${cameraTiltDegrees(cameraTilt).toFixed(0)}°`;
+        if ($('followStatus').textContent !== status) $('followStatus').textContent = status;
       }
     }
 
@@ -581,8 +655,7 @@ function draw(now) {
       if (now >= nextPitchAt) {
         nextPitchAt = now + 100;
         analyser.getFloatTimeDomainData(pitchSamples);
-        const note = pitchTracker.update(now, pitchSamples, context.sampleRate, frequencies) ?? '—';
-        if ($('pitchNote').textContent !== note) $('pitchNote').textContent = note;
+        dominantNote = pitchTracker.update(now, pitchSamples, context.sampleRate, frequencies);
       }
     }
     const raw = playing ? bandLevels(frequencies, context.sampleRate, analyser.fftSize) : [0, 0, 0];
@@ -590,35 +663,44 @@ function draw(now) {
     const beatGap = grid ? clamp(0.68 * 60000 / grid.bpm, 180, 420) : 280;
     const beatLevel = Math.round(0.85 * raw[0] + 0.15 * raw[1]);
     const mediaMs = audio.currentTime * 1000;
-    const timing = outputTiming(mediaMs);
+    const tracked = Boolean(trackSyncBoard && playing && plan && !inCamera);
+    const timing = outputTiming(mediaMs, tracked);
     const beat = playing ? detector.update(beatLevel, mediaMs, config().sensitivity, beatGap) : 0;
     const fingerEnabled = fingerColorsWanted();
     const fingerCount = fingerEnabled ? vision.fingerHold.get(now) : null;
+    const rainbowGesture = lightingMode === 'rainbow' && fingerCount !== null ? RAINBOW_FINGERS[fingerCount] : null;
+    const note = rainbowGesture ? '—' : dominantNote ?? '—';
+    if ($('pitchNote').textContent !== note) $('pitchNote').textContent = note;
     if (fingerCount !== lastFinger) {
       lastFinger = fingerCount;
       fingerSince = now;
     }
     $('fingerStatus').textContent = fingerEnabled
-      ? (fingerCount === null ? 'Show one hand' : `${fingerCount} · ${FINGER_NAMES[fingerCount]}`) : '';
+      ? (fingerCount === null ? 'Show one hand' : `${fingerCount} · ${rainbowGesture?.name ?? FINGER_NAMES[fingerCount]}`) : '';
 
     const active = webOutputWanted();
     if (!active && (webSourceReady || motionArming || motors)) stopWebMotion();
     const settings = config();
     let songMotion = {positions: [tiltRange.center, 1500], bpm: null};
     if (playing) songMotion = plan
-      ? {positions: sweepAt(plan, timing.heard, smoothBoard, settings.amount, tiltRange), bpm: grid.bpm}
+      ? {positions: sweepAt(plan, timing.heard, settings.amount, tiltRange), bpm: grid.bpm}
       : musicMotion.step(audio.currentTime, beat, raw, settings.amount, grid, tiltRange);
     const [songTilt, songPan] = songMotion.positions;
     const energy = Math.max(...raw);
-    if (playing && !plan) beatRed.update(mediaMs, Boolean(beat), energy, grid, songMotion.bpm);
-    const songFlash = playing ? (plan ? flashAt(plan, timing.heard) : beatRed.levelAt(timing.heard)) : 0;
-    if (playing) songRainbow.update(now, raw, songFlash > 0, songMotion.bpm ?? grid?.bpm);
+    if (playing && !plan) {
+      beatRed.update(mediaMs, Boolean(beat), beatLevel / 255, energy / 255, songMotion.bpm, energy >= 15);
+    }
+    const songRed = playing ? (plan ? redAt(plan, timing.heard) : beatRed.levelAt(timing.heard)) : 0;
+    if (playing) songRainbow.update(mediaMs, raw, songRed > 150, dominantNote);
     const positions = [inCamera ? clamp(cameraTilt, tiltRange.min, tiltRange.max) : songTilt, songPan];
     // A missing hand falls back to the song. A confirmed fist turns the light off.
-    const gestureLevel = fingerCount === null ? undefined : fingerRed(fingerCount, now - fingerSince);
+    const gestureLevel = rainbowGesture ? (fingerCount === 0 ? 0 : 255)
+      : fingerCount === null ? undefined : fingerRed(fingerCount, now - fingerSince);
+    if (playing) threeLeds.update(mediaMs, raw);
     if (!active) levels = [0, 0, 0];
-    else if (rainbow) levels = songRainbow.rgb(gestureLevel);
-    else levels = [gestureLevel ?? songFlash, 0, 0];
+    else if (lightingMode === 'three') levels = playing ? threeLeds.levelsAt(timing.heard) : [0, 0, 0];
+    else if (lightingMode === 'rainbow') levels = rainbowGesture?.rgb ?? songRainbow.rgb();
+    else levels = [gestureLevel ?? songRed, 0, 0];
 
     const limits = {
       min: [tiltRange.min, Math.max(1000, boardRanges?.min[1] ?? 1000)],
@@ -626,11 +708,12 @@ function draw(now) {
     };
     const deviceReady = webSourceReady && !motionArming && appliedMotionRange === requestedMotionRange();
     if (serial.connected && active && deviceReady) {
-      const plannedMotion = playing && plan ? sweepAt(plan, timing.motion, smoothBoard, settings.amount, tiltRange) : positions;
+      const plannedMotion = playing && plan ? sweepAt(plan, timing.motion, settings.amount, tiltRange) : positions;
       if (inCamera) plannedMotion[0] = positions[0];
-      const plannedFlash = playing ? (plan ? flashAt(plan, timing.light, smoothBoard ? 0 : 140) : beatRed.levelAt(timing.light)) : 0;
-      const red = gestureLevel ?? (rainbow ? Math.max(...levels, plannedFlash) : plannedFlash);
-      sendControl(now, [red, 0, 0], plannedMotion, limits);
+      const plannedRed = playing ? (plan ? redAt(plan, timing.light) : beatRed.levelAt(timing.light)) : 0;
+      const lampLeds = devLedBoard && lightingMode === 'three'
+        ? (playing ? threeLeds.levelsAt(timing.light) : [0, 0, 0]) : [gestureLevel ?? plannedRed, 0, 0];
+      sendControl(now, lampLeds, plannedMotion, limits, tracked);
     }
     const fresh = serial.connected && telemetry && now - telemetryTime < 500;
     const pwm = fresh && telemetry.active ? telemetry : null;
@@ -646,9 +729,10 @@ function draw(now) {
     $('colorHex').textContent = '#' + levels.map(n => n.toString(16).padStart(2, '0')).join('').toUpperCase();
     $('colorRGB').textContent = `Preview RGB ${levels.join(' / ')}`;
     const reply = $('deviceOutput');
-    reply.hidden = !serial.connected || !active;
+    reply.hidden = !serial.connected || (!active && !redTest && !devCentering);
     if (!reply.hidden) {
-      const status = motionArming ? 'Enabling ESP32 outputs…' : pwm
+      const status = devCentering ? 'Centering servos' : redTest ? (pwm ? `Red test · Board PWM ${pwm.rgb[0]}/256` : 'Red test · Waiting for board PWM')
+        : motionArming ? 'Enabling ESP32 outputs…' : pwm
         ? `Board PWM · RGB ${pwm.rgb.join(' / ')}${boardMotion ? ` · Pan ${pwm.servos[1]} µs / tilt ${pwm.servos[0]} µs` : ''}`
         : 'Waiting for board output';
       if (reply.textContent !== status) reply.textContent = status;

@@ -24,9 +24,9 @@
  <p id="cameraStatus" role="status">Camera off</p>
  <div class="camera-actions"><button id="startCamera" class="button">Start camera</button><button id="stopCamera" class="button secondary">Stop camera</button><button id="calibrateArm" class="button secondary">Recenter</button><button id="followArm" class="button" disabled>Follow tilt</button></div>
  <p id="followStatus" role="status">Not following</p>
- <div class="camera-options"><label><input type="checkbox" id="fingerColors"> Finger flash</label><span id="fingerStatus" role="status"></span></div><p class="camera-help">1 Steady · 2 Slow flash · 3 Fast flash · Fist off</p><div class="camera-options"><label><input type="checkbox" id="invertArmTilt"> Reverse tilt</label></div>
- <p class="camera-help">Raise or lower your right hand to lean the upper arm. The song controls the base sweep.</p>
- <p class="camera-help">Hold your arm at neutral and select Recenter to reset.</p>
+ <div class="camera-options"><label><input type="checkbox" id="fingerColors"> <span id="fingerLabel">Finger flash</span></label><span id="fingerStatus" role="status"></span></div><p class="camera-help" id="fingerHelp">1 Steady · 2 Slow flash · 3 Fast flash · Fist off</p><div class="camera-options"><label><input type="checkbox" id="invertArmTilt"> Reverse tilt</label></div>
+ <p class="camera-help">Face the camera. Raise your right elbow out to the side, bend it 90°, and point your forearm up. Tilt it left or right. Music controls the base.</p>
+ <p class="camera-help">To reset, hold the same starting pose and press Recenter.</p>
 </section>
 <section class="panel output-panel">
  <div class="panel-top"><span class="eyebrow">Lamp</span><span class="mono muted" id="outputMode" hidden>LOCAL PREVIEW</span></div>
@@ -38,21 +38,21 @@
    <span id="colorRGB">Preview RGB 0 / 0 / 0</span><span id="deviceOutput" hidden></span>
   </div>
  </div><div class="spectrum-header"><span class="eyebrow"></span><span class="mono" id="beatLabel">AWAITING AUDIO</span></div><canvas id="spectrum" aria-label="Live audio frequency spectrum"></canvas>
- <div class="bands"><div><span>RED</span><strong id="bassValue">000</strong></div><div><span>GREEN</span><strong id="midValue">000</strong></div><div><span>BLUE</span><strong id="trebleValue">000</strong></div></div>
+ <div class="bands"><div><span id="firstLedLabel">RED</span><strong id="bassValue">000</strong></div><div><span id="secondLedLabel">GREEN</span><strong id="midValue">000</strong></div><div><span id="thirdLedLabel">BLUE</span><strong id="trebleValue">000</strong></div></div>
 </section>
 <section class="panel controls">
  <div class="panel-top"><span class="eyebrow">Controls</span><div class="mode-options">
   <div class="segmented" role="group" aria-label="Motion mode"><button id="musicMode" type="button" aria-pressed="true">Music sync</button><button id="cameraMode" type="button" aria-pressed="false">Camera</button></div>
-  <div class="segmented" role="group" aria-label="Lighting mode"><button id="redMode" type="button" aria-pressed="true">Red</button><button id="rainbowMode" type="button" aria-pressed="false">Rainbow</button></div>
+  <div class="segmented" role="group" aria-label="Lighting mode"><button id="redMode" type="button" aria-pressed="true">Red</button><button id="rainbowMode" type="button" aria-pressed="false">Rainbow</button><button id="threeLedMode" type="button" aria-pressed="false">3 LEDs</button></div>
  </div></div>
  <div class="control-grid">
  <div class="control-col motion-col" hidden><div class="motion-title"><div><span class="control-label">Motion</span><p class="control-help" id="motionHelp">Off / connect your lamp to enable</p></div><button id="motionToggle" class="toggle" role="switch" aria-checked="false" aria-label="Enable servo motion" disabled><span></span></button></div><div class="control-title"><label for="motionAmount">Range</label><output id="motionAmountOut">±30° (60° total)</output></div><input type="range" id="motionAmount" min="50" max="450" value="300" step="10"><p class="control-help" id="rangeNote">90° maximum</p><div class="control-title"><label for="holdTime">Beat hold</label><output id="holdTimeOut">300 ms</output></div><input id="holdTime" type="range" min="100" max="1000" value="300" step="20"><div class="control-title"><label for="slewRate">Speed</label><output id="slewRateOut">1000 µs/s</output></div><input id="slewRate" type="range" min="100" max="2000" value="1000" step="100"><div class="control-title"><label for="beatGap">Beat gap</label><output id="beatGapOut">280 ms</output></div><input id="beatGap" type="range" min="150" max="1000" value="280" step="10"></div></div>
- <div class="control-footer"><span id="controlNote" hidden>Audio preview works without a lamp. Connect over USB for physical output.</span><button id="stop" class="button stop-button">Stop all</button></div>
+ <div class="control-footer"><span id="controlNote" hidden>Audio preview works without a lamp. Connect over USB for physical output.</span><button id="centerDev" class="button small secondary" type="button" hidden>Center servos</button><button id="testRed" class="button small secondary" type="button" disabled>Test red</button><button id="stop" class="button stop-button">Stop all</button></div>
 </section>
 </div>
 <footer><span> <span id="footerStatus" hidden>Audio stays local. No account needed.</span></span></footer>
 <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
 </main>
 
-<script type="module" src="app.js?v=full-sweep"></script>
+<script type="module" src="app.js?v=forearm-tilt"></script>
 </body></html>

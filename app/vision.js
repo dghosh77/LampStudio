@@ -1,8 +1,8 @@
-import {countFingers,FingerHold,FINGER_COLORS,FINGER_NAMES} from './fingers.js?v=red-sync';
-import {armObservation,ArmMapper,RIGHT_ARM} from './arm-mapping.js?v=tilt135';
+import {countFingers,FingerHold,FINGER_COLORS,FINGER_NAMES,RAINBOW_FINGERS} from './fingers.js?v=forearm-tilt';
+import {armObservation,ArmMapper,neutralArmPose,RIGHT_ARM} from './arm-mapping.js?v=forearm-tilt';
 export class ArmVision{
  constructor({video,canvas,status,onLoss}){
-  Object.assign(this,{video,canvas,status,onLoss});this.fingerHold=new FingerHold();this.fingersEnabled=false;this.mapper=new ArmMapper();this.observation=null;this.timestamp=0;this.running=false;this.generation=0;this.busy=false;
+  Object.assign(this,{video,canvas,status,onLoss});this.fingerHold=new FingerHold();this.fingersEnabled=false;this.rainbowFingers=false;this.mapper=new ArmMapper();this.observation=null;this.timestamp=0;this.neutralSince=null;this.neutralAngle=null;this.running=false;this.generation=0;this.busy=false;
  }
  async start(){
   await this.stop();const generation=++this.generation;this.status('Loading camera…');
@@ -25,13 +25,20 @@ export class ArmVision{
     if(data.type==='error'){this.status(data.message);this.onLoss();this.stop();return;}
     if(data.type!=='pose')return;
     const observation=armObservation(data.poses,this.video.videoWidth/this.video.videoHeight);
-    // Keep the last usable angle through brief occlusions, but disarm on sustained loss.
+    // Keep the last usable angle through brief occlusions.
     if(observation){this.observation=observation;this.timestamp=data.timestamp;}
     else if(data.poses.length>1){this.observation=null;this.timestamp=0;}
+    if (!neutralArmPose(observation)) {
+      this.neutralSince = null;
+      this.neutralAngle = null;
+    } else if (this.neutralSince === null || Math.abs(observation.armAngle - this.neutralAngle) > 7) {
+      this.neutralSince = data.timestamp;
+      this.neutralAngle = observation.armAngle;
+    }
     this.fingerHold.update(countFingers(data.hands||[]),data.timestamp);
     this.draw(data.poses);
     if(this.fingersEnabled)this.drawHand(data.handPoints||[],this.fingerHold.get(data.timestamp));
-    this.status(observation?`Tracking ${Math.round(observation.confidence*100)}% confidence`:data.poses.length>1?'One person at a time.':'Keep your right arm in view.');
+    this.status(observation?`Right elbow ${Math.round(observation.elbowAngle)}°`:data.poses.length>1?'One person at a time.':'Keep your right shoulder, elbow, and wrist in view.');
    };
    this.worker.onerror=()=>{this.status('Tracking stopped: worker error.');this.onLoss();this.stop();};
    stream.getVideoTracks()[0].addEventListener('ended',()=>{this.onLoss();this.stop();this.status('Camera disconnected.');});
@@ -45,12 +52,15 @@ export class ArmVision{
   }catch(error){if(generation===this.generation){await this.stop();this.status(`Camera unavailable: ${error.message}`);}throw error;}
  }
  fresh(now=performance.now()){return this.running&&this.observation&&now-this.timestamp<750;}
- calibrate(){if(!this.fresh())return false;this.mapper.calibrate(this.observation);return true;}
- targets(options){return this.fresh()?this.mapper.map(this.observation,options):null;}
+ calibrate(){
+  return this.fresh() && this.neutralSince !== null && this.timestamp - this.neutralSince >= 240
+   && this.mapper.calibrate(this.observation);
+ }
+ tiltTarget(options){return this.mapper.tiltTarget(this.fresh() ? this.observation : null,options);}
  async stop(){
   this.generation++;const cancel=this.cancelLoading;this.cancelLoading=null;cancel?.();this.running=false;clearInterval(this.timer);this.worker?.terminate();this.worker=null;
   this.stream?.getTracks().forEach(t=>t.stop());this.stream=null;this.video.srcObject=null;
-  this.observation=null;this.fingerHold.reset();this.mapper.reset();this.timestamp=0;this.busy=false;
+  this.observation=null;this.fingerHold.reset();this.mapper.reset();this.timestamp=0;this.neutralSince=null;this.neutralAngle=null;this.busy=false;
   this.canvas.getContext('2d').clearRect(0,0,this.canvas.width,this.canvas.height);
  }
  displayX(x, width) {
@@ -59,11 +69,15 @@ export class ArmVision{
  }
  drawHand(hands,fingerCount){
   if(hands.length!==1)return;const ctx=this.canvas.getContext('2d'),w=this.canvas.width,h=this.canvas.height;
-  const p=hands[0],color=FINGER_COLORS[fingerCount??0],hex='#'+color.map(v=>v.toString(16).padStart(2,'0')).join('');
+  const p=hands[0],index=fingerCount??0;
+  const color=this.rainbowFingers ? RAINBOW_FINGERS[index].rgb : FINGER_COLORS[index];
+  const name=this.rainbowFingers ? RAINBOW_FINGERS[index].name : FINGER_NAMES[index];
+  const hex='#'+color.map(v=>v.toString(16).padStart(2,'0')).join('');
   ctx.lineCap='round';ctx.lineJoin='round';ctx.strokeStyle='#fff';ctx.lineWidth=Math.max(2,w/240);
   for(const chain of [[0,1,2,3,4],[0,5,6,7,8],[5,9,10,11,12],[9,13,14,15,16],[13,17,18,19,20],[17,0]]){ctx.beginPath();chain.forEach((j,i)=>i?ctx.lineTo(this.displayX(p[j].x,w),p[j].y*h):ctx.moveTo(this.displayX(p[j].x,w),p[j].y*h));ctx.stroke();}
   for(const i of [4,8,12,16,20]){ctx.beginPath();ctx.arc(this.displayX(p[i].x,w),p[i].y*h,Math.max(5,w/100),0,Math.PI*2);ctx.fillStyle=hex;ctx.fill();ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.stroke();}
-  const anchor=p[0];ctx.font=`600 ${Math.max(13,w/34)}px system-ui`;ctx.textAlign='center';ctx.textBaseline='bottom';ctx.lineWidth=4;ctx.strokeStyle='#111';ctx.strokeText(fingerCount===null?'Hand':`${fingerCount} · ${FINGER_NAMES[fingerCount]}`,this.displayX(anchor.x,w),anchor.y*h-12);ctx.fillStyle='#fff';ctx.fillText(fingerCount===null?'Hand':`${fingerCount} · ${FINGER_NAMES[fingerCount]}`,this.displayX(anchor.x,w),anchor.y*h-12);
+  const anchor=p[0],label=fingerCount===null?'Hand':`${fingerCount} · ${name}`;
+  ctx.font=`600 ${Math.max(13,w/34)}px system-ui`;ctx.textAlign='center';ctx.textBaseline='bottom';ctx.lineWidth=4;ctx.strokeStyle='#111';ctx.strokeText(label,this.displayX(anchor.x,w),anchor.y*h-12);ctx.fillStyle='#fff';ctx.fillText(label,this.displayX(anchor.x,w),anchor.y*h-12);
  }
  draw(poses){
   const canvas=this.canvas,w=this.video.videoWidth,h=this.video.videoHeight;canvas.width=w;canvas.height=h;
