@@ -27,10 +27,11 @@ export class BeatDetector {
     return (++this.count - 1) % 4 + 1;
   }
 }
-export function controlFrame(rgb, positions, limits=null) {
-  const colors = rgb.map(n => Math.round(clamp(n, 0, 255)));
+export function controlFrame(previewRgb, positions, limits=null) {
+  // Keep the preview's brightness envelope and drive only the working red channel.
+  const red = Math.round(clamp(Math.max(...previewRgb), 0, 255));
   const servos = positions.map((n,i) => Math.round(clamp(n, limits?.min[i]??1050, limits?.max[i]??1950)));
-  return `CONTROL,${colors.join(',')},${servos.join(',')}`;
+  return `CONTROL,${red},0,0,${servos.join(',')}`;
 }
 
 function hueRgb(hueDegrees, level) {

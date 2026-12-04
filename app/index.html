@@ -36,7 +36,7 @@
 <section class="panel output-panel">
  <div class="panel-top"><span class="eyebrow">Lamp</span><span class="mono muted" id="outputMode" hidden>LOCAL PREVIEW</span></div>
  <div class="model-panel"><canvas id="lampModel" tabindex="0" aria-label="3D lamp model. Drag or use arrow keys to orbit."></canvas><div class="model-toolbar"><span id="previewSource">SIMULATED OUTPUT</span><button id="resetView" class="text-button">Front view</button></div><div class="model-angles"><span id="tiltAngle">Tilt 0°</span><span id="panAngle">Pan 0°</span></div><p class="model-note">Drag to rotate.</p></div>
- <div class="color-readout"><div id="colorSwatch" class="color-swatch" aria-label="Calculated output color"></div><div><span class="eyebrow" id="colorSource" hidden>CALCULATED COLOR</span><strong id="colorHex">#000000</strong><span id="colorRGB">Target RGB 0 / 0 / 0</span><span id="deviceOutput" hidden></span></div></div><div class="spectrum-header"><span class="eyebrow"></span><span class="mono" id="beatLabel">AWAITING AUDIO</span></div><canvas id="spectrum" aria-label="Live audio frequency spectrum"></canvas>
+ <div class="color-readout"><div id="colorSwatch" class="color-swatch" aria-label="Preview color"></div><div><span class="eyebrow" id="colorSource" hidden>CALCULATED COLOR</span><strong id="colorHex">#000000</strong><span id="colorRGB">Preview RGB 0 / 0 / 0</span><span id="deviceOutput" hidden></span></div></div><div class="spectrum-header"><span class="eyebrow"></span><span class="mono" id="beatLabel">AWAITING AUDIO</span></div><canvas id="spectrum" aria-label="Live audio frequency spectrum"></canvas>
  <div class="bands"><div><span>RED</span><strong id="bassValue">000</strong></div><div><span>GREEN</span><strong id="midValue">000</strong></div><div><span>BLUE</span><strong id="trebleValue">000</strong></div></div>
 </section>
 <section class="panel controls">
@@ -53,5 +53,5 @@
 <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
 </main></div>
 
-<script type="module" src="app.js?v=song-colors"></script>
+<script type="module" src="app.js?v=dim-red-output"></script>
 </body></html>

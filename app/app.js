@@ -4,7 +4,7 @@ import {cameraTiltDegrees, cameraTiltRange} from './arm-mapping.js?v=tilt135';
 import {requestBluetoothPort} from './bluetooth.js';
 import {Lamp3D} from './lamp3d.js?v=tilt135';
 import {loadTracks, saveTrack, deleteTrack} from './library.js';
-import {clamp, clock, bandLevels, BeatRed, BeatDetector, estimateBeatGrid, limitServoFrame, controlFrame, SongRainbow, MusicMotion} from './core.js?v=song-colors';
+import {clamp, clock, bandLevels, BeatRed, BeatDetector, estimateBeatGrid, limitServoFrame, controlFrame, SongRainbow, MusicMotion} from './core.js?v=dim-red-output';
 import {LampSerial} from './serial.js';
 const $ = id => document.getElementById(id);
 const serial = new LampSerial({requestPort:()=> $('transport').value==='ble'?requestBluetoothPort():navigator.serial?.requestPort()||Promise.reject(new Error('Use Chrome or Edge for USB.')),addEventListener(){}});
@@ -32,8 +32,7 @@ const musicMotion = new MusicMotion();
 let boardRanges=null, motionLimit=200;
 let appliedMotionRange = 0;
 let telemetry = null, telemetryTime = 0, hardwareProfile='';
-const config = () => ({brightness:2,sensitivity:50,hold:280,slew:1000,gap:240,amount:motionLimit});
-function syncConfig(){const c=config();transmit(`CONFIG,${c.brightness},${c.sensitivity},${c.hold},${c.slew},${c.gap}`);}
+const config = () => ({brightness:1,sensitivity:50,hold:280,slew:1000,gap:240,amount:motionLimit});
 const tracks = [{name: 'Studio pulse', detail: 'An original 24-second loop / 100 BPM', duration: 24, builtin: true, url: null, wave: null, beatGrid: {bpm: 100, offset: 0}}];
 const value = id => Number($(id).value);
 function notify(message) { $('notice').textContent = message; $('notice').hidden = false; clearTimeout(noticeTimer); noticeTimer = setTimeout(() => $('notice').hidden = true, 6500); }
@@ -64,8 +63,7 @@ function connectionUI() {
   $('outputMode').textContent = connected ? 'BOARD OUTPUT' : 'LOCAL PREVIEW';
   $('controlNote').textContent = connected ? `${$('transport').value==='ble'?'Bluetooth':'USB'} connected. Showing commanded outputs.` : 'Preview works without a lamp. Connect by USB or Bluetooth for physical output.';
   $('footerStatus').textContent = connected ? `ESP32-S3 / ${$('transport').value==='ble'?'Bluetooth LE':'USB'} / ${hardwareProfile||'profile unreported'}` : 'Disconnected';
-  if (connected) syncConfig();
-  else setMotion(false, false);
+  if (!connected) setMotion(false, false);
   syncSpeakerDelay();
 }
 serial.addEventListener('status', event => { connectionUI(); if (!serial.connected) { stopAll(false); notify(event.detail); } });
@@ -351,7 +349,7 @@ $('motionToggle').onclick = () => { setMotion(!motors); if (motors) notify('Moti
 $('motionAmount').oninput = () => {
   const amount = value('motionAmount'); $('motionAmountOut').textContent = `±${amount/10}° (${amount/5}° total)`;
 };
-for(const [id,unit] of [['holdTime','ms'],['slewRate','µs/s'],['beatGap','ms']]) $(id).oninput=()=>{$(id+'Out').textContent=`${value(id)} ${unit}`;syncConfig();};
+for(const [id,unit] of [['holdTime','ms'],['slewRate','µs/s'],['beatGap','ms']]) $(id).oninput=()=>{$(id+'Out').textContent=`${value(id)} ${unit}`;};
 $('stop').onclick = () => { stopAll(); vision.stop();$('cameraStatus').textContent='Camera off'; notify('All outputs stopped. Servo holding torque is released.'); };
 document.addEventListener('visibilitychange', () => { if (document.hidden) {stopAll();vision.stop();$('cameraStatus').textContent='Camera stopped while the tab was hidden.';} });
 window.addEventListener('pagehide', () => { stopAll(); vision.stop(); serial.disconnect(); });
@@ -406,6 +404,9 @@ async function syncWebOutput() {
   try {
     if (!webSourceReady) {
       await serial.command('SOURCE,WEB', 'SOURCE,WEB', arm.signal);
+      arm.signal.throwIfAborted();
+      const c = config();
+      await serial.command(`CONFIG,${c.brightness},${c.sensitivity},${c.hold},${c.slew},${c.gap}`, 'OK CONFIG', arm.signal);
       arm.signal.throwIfAborted();
       webSourceReady = true;
     }
@@ -600,7 +601,7 @@ function draw(now) {
     ['bassValue','midValue','trebleValue'].forEach((id,i)=>$(id).textContent=String(levels[i]).padStart(3,'0'));
     $('colorSwatch').style.backgroundColor = `rgb(${levels.join(',')})`;
     $('colorHex').textContent = '#' + levels.map(n => n.toString(16).padStart(2, '0')).join('').toUpperCase();
-    $('colorRGB').textContent = `Target RGB ${levels.join(' / ')}`;
+    $('colorRGB').textContent = `Preview RGB ${levels.join(' / ')}`;
     const reply = $('deviceOutput');
     reply.hidden = !serial.connected || !active;
     if (!reply.hidden) {
