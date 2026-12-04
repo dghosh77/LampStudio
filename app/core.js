@@ -128,11 +128,13 @@ export class BeatRed {
   }
 }
 
-export function limitServoFrame(previous, target) {
-  const maxStep = [25, 36];
+export function limitServoFrame(previous, target, elapsedMs = 40) {
+  const seconds = clamp(elapsedMs, 20, 75) / 1000;
+  const maxRate = [420, 600];
   return target.map((value, i) => {
     const delta = value - previous[i];
-    return Math.abs(delta) < 3 ? previous[i] : previous[i] + clamp(delta, -maxStep[i], maxStep[i]);
+    const step = maxRate[i] * seconds;
+    return Math.abs(delta) < 1 ? previous[i] : previous[i] + clamp(delta, -step, step);
   });
 }
 
