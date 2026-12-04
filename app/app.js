@@ -4,8 +4,8 @@ import {cameraTiltDegrees, cameraTiltRange} from './arm-mapping.js?v=tilt135';
 import {requestBluetoothPort} from './bluetooth.js';
 import {Lamp3D} from './lamp3d.js?v=tilt135';
 import {loadTracks, saveTrack, deleteTrack} from './library.js';
-import {clamp, clock, bandLevels, BeatRed, BeatDetector, estimateBeatGrid, limitServoFrame, controlFrame, SongRainbow, MusicMotion} from './core.js?v=track-timeline';
-import {planSong, sweepAt, flashAt, playbackClocks} from './performance.js?v=track-timeline';
+import {clamp, clock, bandLevels, BeatRed, BeatDetector, estimateBeatGrid, limitServoFrame, controlFrame, SongRainbow, MusicMotion} from './core.js?v=full-sweep';
+import {planSong, sweepAt, flashAt, playbackClocks} from './performance.js?v=full-sweep';
 import {PitchTracker} from './pitch.js?v=notes-and-palette';
 import {LampSerial} from './serial.js';
 const $ = id => document.getElementById(id);
@@ -36,9 +36,10 @@ const pitchTracker = new PitchTracker();
 const musicMotion = new MusicMotion();
 const PAN_TRAVEL_US = 480;
 let boardRanges=null, motionLimit=PAN_TRAVEL_US, smoothBoard=false;
+let fullSweepBoard = false;
 let appliedMotionRange = 0;
 let telemetry = null, telemetryTime = 0, hardwareProfile='';
-const config = () => ({brightness:smoothBoard ? 28 : 8,sensitivity:50,hold:280,slew:1000,gap:240,amount:motionLimit});
+const config = () => ({brightness:fullSweepBoard ? 45 : smoothBoard ? 28 : 8,sensitivity:50,hold:280,slew:1000,gap:240,amount:motionLimit});
 const tracks = [{name: 'Studio pulse', detail: 'An original 24-second loop / 100 BPM', duration: 24, builtin: true, url: null, wave: null, beatGrid: {bpm: 100, offset: 0}}];
 const value = id => Number($(id).value);
 function notify(message) { $('notice').textContent = message; $('notice').hidden = false; clearTimeout(noticeTimer); noticeTimer = setTimeout(() => $('notice').hidden = true, 6500); }
@@ -65,7 +66,7 @@ function outputTiming(mediaMs) {
   if (!serial.connected) return {heard: mediaMs, light: mediaMs, motion: mediaMs};
   const bluetooth = $('transport').value === 'ble';
   const initial = bluetooth ? (smoothBoard ? 30 : 55) : 10;
-  return playbackClocks(mediaMs, speakerLeadMs, writeLatencyMs ?? initial, smoothBoard);
+  return playbackClocks(mediaMs, speakerLeadMs, writeLatencyMs ?? initial, smoothBoard, fullSweepBoard);
 }
 function setMotion(on, send = true) {
   motors = Boolean(on && serial.connected); $('motionToggle').setAttribute('aria-checked', String(motors));
@@ -89,6 +90,7 @@ serial.addEventListener('status', event => { connectionUI(); if (!serial.connect
 serial.addEventListener('error', event => notify(event.detail));
 serial.addEventListener('line', event => {
   if(event.detail==='CAP,SMOOTH_RED') smoothBoard=true;
+  if(event.detail==='CAP,FULL_SWEEP') fullSweepBoard=true;
   if(event.detail.startsWith('PROFILE,')){
     hardwareProfile=event.detail.split(',')[1];$('footerStatus').textContent=`ESP32-S3 / ${hardwareProfile}`;
   }
@@ -113,6 +115,7 @@ $('connect').onclick = async () => {
   if (connecting) return;
   if (serial.connected) { stopAll(); await serial.disconnect(); hardwareProfile=''; return; }
   writeLatencyMs = null;
+  fullSweepBoard = false;
   boardRanges=null;motionLimit=PAN_TRAVEL_US;smoothBoard=false;model.limits=undefined;$('motionAmount').max=PAN_TRAVEL_US;$('motionAmount').value=PAN_TRAVEL_US;$('motionAmount').oninput();$('rangeNote').textContent='';hardwareProfile='';connecting = true; $('transport').disabled=true; $('connect').disabled = true; $('connect').textContent = 'Connecting…';
   try {
     await serial.connect();

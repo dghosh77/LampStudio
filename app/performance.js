@@ -1,18 +1,18 @@
-import {clamp, redFlashDuration} from './core.js?v=track-timeline';
+import {clamp, redFlashDuration, sweepBeatCount} from './core.js?v=full-sweep';
 
 const FRAMES_PER_SECOND = 50;
 
 function planSweeps(energy, duration, grid, minimumCycle) {
   const beat = 60 / grid.bpm;
   // Keep broad sweeps on phrase boundaries even if the track is fast or counted in double time.
-  const beatsPerSweep = Math.max(8, 4 * Math.ceil(minimumCycle / (4 * beat)));
+  const beatsPerSweep = sweepBeatCount(beat, minimumCycle);
   const cycle = beatsPerSweep * beat;
   const positions = new Float32Array(2 * energy.length);
   for (let i = 0; i < energy.length; i++) {
     const time = i / FRAMES_PER_SECOND;
     const fade = (1 - Math.cos(Math.PI * clamp(Math.min(time / 0.6, (duration - time) / 0.45), 0, 1))) / 2;
     const phase = (time - grid.offset) * 2 * Math.PI / cycle;
-    positions[2 * i] = fade * (0.55 + 0.45 * energy[i]) * Math.cos(phase);
+    positions[2 * i] = fade * (0.90 + 0.07 * energy[i]) * Math.cos(phase);
     positions[2 * i + 1] = fade * (0.76 + 0.24 * energy[i]) * Math.sin(phase);
   }
   return positions;
@@ -64,8 +64,8 @@ export function planSong(channels, sampleRate, grid) {
     energy[i] = smooth;
   }
   return {
-    smooth: planSweeps(energy, duration, grid, 3.8),
-    legacy: planSweeps(energy, duration, grid, 4.8),
+    smooth: planSweeps(energy, duration, grid, 4.6),
+    legacy: planSweeps(energy, duration, grid, 5.0),
     ...planFlashes(rms, floor, duration, grid),
   };
 }
@@ -93,7 +93,8 @@ export function flashAt(plan, mediaMs, minimumPulse = 0) {
   return mediaMs - plan.flashes[lo - 1] < Math.max(plan.pulseMs, minimumPulse) ? 255 : 0;
 }
 
-export function playbackClocks(mediaMs, speakerLeadMs, packetMs, smoothBoard) {
+export function playbackClocks(mediaMs, speakerLeadMs, packetMs, smoothBoard, fullSweepBoard = false) {
   const heard = mediaMs - speakerLeadMs;
-  return {heard, light: heard + packetMs + 12, motion: heard + packetMs + (smoothBoard ? 125 : 220)};
+  const servoLead = fullSweepBoard ? 150 : smoothBoard ? 125 : 220;
+  return {heard, light: heard + packetMs + 12, motion: heard + packetMs + servoLead};
 }

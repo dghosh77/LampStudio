@@ -181,6 +181,10 @@ export function estimateBeatGrid(samples, sampleRate) {
   return {bpm: 60 / period, offset};
 }
 
+export function sweepBeatCount(beatSeconds, minimumCycle = 4.6) {
+  return Math.max(8, 4 * Math.ceil(minimumCycle / (4 * beatSeconds)));
+}
+
 export class MusicMotion {
   constructor() { this.reset(); }
   reset() {
@@ -188,6 +192,7 @@ export class MusicMotion {
     this.beatTime = null;
     this.beatPeriod = null;
     this.phase = 0;
+    this.sweepCycle = null;
     this.sectionEnergy = 0;
     this.fade = 0;
   }
@@ -212,8 +217,13 @@ export class MusicMotion {
     const period = grid ? 60 / grid.bpm : this.beatPeriod;
     const bpm = period ? 60 / period : null;
     // The playhead keeps the sweep locked to the track through pauses and seeking.
-    if (grid) this.phase = (time - grid.offset) * 2 * Math.PI / (8 * period);
-    else if (period) this.phase = (this.phase + dt * 2 * Math.PI / (8 * period)) % (2 * Math.PI);
+    if (period) {
+      const cycle = sweepBeatCount(period) * period;
+      this.sweepCycle ??= cycle;
+      this.sweepCycle += (cycle - this.sweepCycle) * (1 - Math.exp(-dt / 0.75));
+      if (grid) this.phase = (time - grid.offset) * 2 * Math.PI / cycle;
+      else this.phase = (this.phase + dt * 2 * Math.PI / this.sweepCycle) % (2 * Math.PI);
+    }
     // Vary the speed at the center by up to 5% while preserving the beat and endpoints.
     const tempoBias = clamp(((bpm ?? 150) - 150) / 50, -1, 1);
     const panPhase = this.phase + 0.025 * tempoBias * Math.sin(2 * this.phase);
@@ -221,7 +231,7 @@ export class MusicMotion {
     const pan = panRange * (0.78 + 0.22 * this.sectionEnergy) * sweep * Math.sin(panPhase);
     const tiltTravel = Math.min(tiltRange.max - tiltRange.center, tiltRange.center - tiltRange.min);
     // Both axes follow the beat grid, with their fastest portions separated in time.
-    const tilt = tiltTravel * (0.54 + 0.46 * this.sectionEnergy) * sweep * Math.cos(this.phase);
+    const tilt = tiltTravel * (0.90 + 0.07 * this.sectionEnergy) * sweep * Math.cos(this.phase);
     return {positions: [Math.round(tiltRange.center + tilt), Math.round(1500 + pan)], bpm};
   }
 }
