@@ -4,7 +4,7 @@ import {cameraTiltDegrees, cameraTiltRange} from './arm-mapping.js?v=tilt135';
 import {requestBluetoothPort} from './bluetooth.js';
 import {Lamp3D} from './lamp3d.js?v=tilt135';
 import {loadTracks, saveTrack, deleteTrack} from './library.js';
-import {clamp, clock, bandLevels, BeatRed, BeatDetector, estimateBeatGrid, limitServoFrame, controlFrame, SongRainbow, MusicMotion} from './core.js?v=notes-and-palette';
+import {clamp, clock, bandLevels, BeatRed, BeatDetector, estimateBeatGrid, limitServoFrame, controlFrame, SongRainbow, MusicMotion} from './core.js?v=smooth-drive';
 import {PitchTracker} from './pitch.js?v=notes-and-palette';
 import {LampSerial} from './serial.js';
 const $ = id => document.getElementById(id);
@@ -32,22 +32,24 @@ const beatRed = new BeatRed();
 const songRainbow = new SongRainbow();
 const pitchTracker = new PitchTracker();
 const musicMotion = new MusicMotion();
-let boardRanges=null, motionLimit=200;
+const PAN_TRAVEL_US = 480;
+let boardRanges=null, motionLimit=PAN_TRAVEL_US, smoothBoard=false;
 let appliedMotionRange = 0;
 let telemetry = null, telemetryTime = 0, hardwareProfile='';
-const config = () => ({brightness:1,sensitivity:50,hold:280,slew:1000,gap:240,amount:motionLimit});
+const config = () => ({brightness:smoothBoard ? 28 : 1,sensitivity:50,hold:280,slew:1000,gap:240,amount:motionLimit});
 const tracks = [{name: 'Studio pulse', detail: 'An original 24-second loop / 100 BPM', duration: 24, builtin: true, url: null, wave: null, beatGrid: {bpm: 100, offset: 0}}];
 const value = id => Number($(id).value);
 function notify(message) { $('notice').textContent = message; $('notice').hidden = false; clearTimeout(noticeTimer); noticeTimer = setTimeout(() => $('notice').hidden = true, 6500); }
 function transmit(line, frame = false) { if (serial.connected) serial.send(line, frame).catch(error => notify(`Connection issue: ${error.message}`)); }
 function sendControl(now, rgb, target, limits) {
-  if (wirePending || now - controlFrameAt < 45) return;
+  if (wirePending || now - controlFrameAt < 36) return;
   controlFrameAt = now;
   const epoch = outputEpoch;
   const previous = wirePositions ?? (telemetry?.servos.every(pulse => pulse > 0) ? telemetry.servos : [1500,1500]);
-  const positions = motors ? limitServoFrame(previous, target) : target;
+  const positions = motors && !smoothBoard ? limitServoFrame(previous, target) : target;
+  const compact = smoothBoard && $('transport').value === 'ble';
   wirePending = true;
-  serial.send(controlFrame(rgb, positions, limits), true).then(sent => {
+  serial.send(controlFrame(rgb, positions, limits, compact), true).then(sent => {
     if (sent && epoch === outputEpoch) wirePositions = positions;
   }).catch(error => notify(`Connection issue: ${error.message}`)).finally(() => { wirePending = false; });
 }
@@ -72,6 +74,7 @@ function connectionUI() {
 serial.addEventListener('status', event => { connectionUI(); if (!serial.connected) { stopAll(false); notify(event.detail); } });
 serial.addEventListener('error', event => notify(event.detail));
 serial.addEventListener('line', event => {
+  if(event.detail==='CAP,SMOOTH_RED') smoothBoard=true;
   if(event.detail.startsWith('PROFILE,')){
     hardwareProfile=event.detail.split(',')[1];$('footerStatus').textContent=`ESP32-S3 / ${hardwareProfile}`;
   }
@@ -79,7 +82,7 @@ serial.addEventListener('line', event => {
     const r=event.detail.split(',').slice(1).map(Number);
     if(r.length===4&&r.every(Number.isFinite)&&r[0]>=600&&r[1]<=2400&&r[2]>=600&&r[3]<=2400&&r[0]<1500&&r[1]>1500&&r[2]<1500&&r[3]>1500){
       boardRanges={min:[r[0],r[2]],max:[r[1],r[3]]};model.limits=boardRanges;
-      motionLimit=Math.min(200,1500-r[0],r[1]-1500,1500-r[2],r[3]-1500);
+      motionLimit=Math.min(PAN_TRAVEL_US,1500-r[2],r[3]-1500);
       $('motionAmount').max=motionLimit;$('motionAmount').value=motionLimit;$('motionAmount').oninput();$('rangeNote').textContent='';
       if (!cameraFollowing || cameraCenterUntil) cameraTilt = cameraTiltRange(boardRanges).center;
       void syncWebOutput();
@@ -95,7 +98,7 @@ serial.addEventListener('line', event => {
 $('connect').onclick = async () => {
   if (connecting) return;
   if (serial.connected) { stopAll(); await serial.disconnect(); hardwareProfile=''; return; }
-  boardRanges=null;motionLimit=200;model.limits=undefined;$('motionAmount').max=200;$('motionAmount').value=200;$('motionAmount').oninput();$('rangeNote').textContent='';hardwareProfile='';connecting = true; $('transport').disabled=true; $('connect').disabled = true; $('connect').textContent = 'Connecting…';
+  boardRanges=null;motionLimit=PAN_TRAVEL_US;smoothBoard=false;model.limits=undefined;$('motionAmount').max=PAN_TRAVEL_US;$('motionAmount').value=PAN_TRAVEL_US;$('motionAmount').oninput();$('rangeNote').textContent='';hardwareProfile='';connecting = true; $('transport').disabled=true; $('connect').disabled = true; $('connect').textContent = 'Connecting…';
   try {
     await serial.connect();
     notify(mode === 'camera' ? 'Connected. Play music or start camera.' : 'Connected. Play to sync.');
@@ -377,14 +380,9 @@ function fingerColorsWanted() {
 function webOutputWanted() {
   return webMotionWanted() || fingerColorsWanted();
 }
-function musicTiltRange() {
-  const tilt = cameraTiltRange(boardRanges);
-  const travel = Math.min(config().amount, tilt.center - tilt.min, tilt.max - tilt.center);
-  return {...tilt, min: tilt.center - travel, max: tilt.center + travel};
-}
 function requestedMotionRange() {
   if (!webMotionWanted()) return 0;
-  const tilt = mode === 'camera' ? cameraTiltRange(boardRanges) : musicTiltRange();
+  const tilt = cameraTiltRange(boardRanges);
   return Math.max(50, config().amount, 1500 - tilt.min, tilt.max - 1500);
 }
 function stopWebMotion(send = true) {
@@ -524,7 +522,7 @@ function draw(now) {
   if (now - lastFrame >= 40) {
     lastFrame = now;
     const inCamera = mode === 'camera';
-    const tiltRange = inCamera ? cameraTiltRange(boardRanges) : musicTiltRange();
+    const tiltRange = cameraTiltRange(boardRanges);
     const playing = !audio.paused && !stopped;
     if (inCamera) {
       const freshPose = vision.fresh(now);
@@ -582,7 +580,7 @@ function draw(now) {
     if (!active && (webSourceReady || motionArming || motors)) stopWebMotion();
     const settings = config();
     const songMotion = playing
-      ? musicMotion.step(audio.currentTime, beat, raw, settings.amount, settings.hold, grid, tiltRange)
+      ? musicMotion.step(audio.currentTime, beat, raw, settings.amount, grid, tiltRange)
       : {positions: [tiltRange.center, 1500], bpm: null};
     const [songTilt, songPan] = songMotion.positions;
     const lightLead = $('transport').value === 'ble' ? 40 : 15;
@@ -599,17 +597,17 @@ function draw(now) {
     else levels = [gestureLevel ?? songFlash, 0, 0];
 
     const limits = {
-      min: [tiltRange.min, boardRanges?.min[1] ?? 1050],
-      max: [tiltRange.max, boardRanges?.max[1] ?? 1950]
+      min: [tiltRange.min, Math.max(1000, boardRanges?.min[1] ?? 1000)],
+      max: [tiltRange.max, Math.min(2000, boardRanges?.max[1] ?? 2000)]
     };
     const deviceReady = webSourceReady && !motionArming && appliedMotionRange === requestedMotionRange();
     if (serial.connected && active && deviceReady) sendControl(now, levels, positions, limits);
     const fresh = serial.connected && telemetry && now - telemetryTime < 500;
     const pwm = fresh && telemetry.active ? telemetry : null;
     const boardMotion = pwm && pwm.enabled && pwm.servos.every(pulse => pulse > 0);
-    const displayedPositions = active && boardMotion ? pwm.servos : positions;
+    const displayedPositions = positions;
     const pose = model.draw(displayedPositions, levels, {limits, tiltRange});
-    $('previewSource').textContent = boardMotion ? 'Board position command' : 'Preview';
+    $('previewSource').textContent = boardMotion ? 'Motion targets' : 'Preview';
     const strength = playing ? Math.round(clamp(beatLevel / Math.max(22, detector.average * 1.05) * 50, 0, 100)) : 0;
     $('beatLabel').textContent = songMotion.bpm ? `${Math.round(songMotion.bpm)} BPM · Beat ${strength}%`
       : playing ? 'Finding tempo…' : inCamera ? 'Camera' : 'Beat 0%';
